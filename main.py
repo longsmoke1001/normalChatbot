@@ -1,7 +1,9 @@
 import math
 import os
+import time
 import unicodedata
 import uuid
+from typing import Any
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -33,6 +35,29 @@ REQUEST_TIMEOUT = 120.0
 MAX_RETRIES = 1
 DEFAULT_SYSTEM_PROMPT = "你是一個精準、直接、不廢話的技術協作夥伴。"
 
+# 各模型能力表：UI 的所有功能開關都以此為準，缺項一律視為不支援。
+MODEL_CAPS: dict[str, dict[str, bool]] = {
+    "deepseek-flash": {
+        "vision": True,
+        "thinking": True,
+        "native_search": True,
+        "files_api": True,
+    },
+    # deepseek-v4-pro 官方文件標示不支援 Vision，且 Files API / Web Tools
+    # 目前只保證 deepseek-flash 可用，先保守關閉。
+    "deepseek-v4-pro": {
+        "vision": False,
+        "thinking": True,
+        "native_search": False,
+        "files_api": False,
+    },
+}
+MODEL_OPTIONS = list(MODEL_CAPS)
+
+
+def resolve_default_model() -> str:
+    return MODEL if MODEL in MODEL_CAPS else MODEL_OPTIONS[0]
+
 
 @st.cache_resource(show_spinner=False)
 def get_client(api_key: str) -> OpenAI:
@@ -52,13 +77,26 @@ if not api_key:
 client = get_client(api_key)
 
 
-def make_turn(user: str, assistant: str, include_q: bool, include_a: bool) -> dict:
+def make_turn(
+    user: str,
+    assistant: str,
+    include_q: bool,
+    include_a: bool,
+    reasoning: str = "",
+    reasoning_seconds: float = 0.0,
+    thinking: bool = False,
+    model: str | None = None,
+) -> dict:
     return {
         "id": uuid.uuid4().hex[:8],
         "user": user,
         "assistant": assistant,
         "include_q": include_q,
         "include_a": include_a,
+        "reasoning": reasoning,
+        "reasoning_seconds": reasoning_seconds,
+        "thinking": thinking,
+        "model": model,
     }
 
 
@@ -124,6 +162,15 @@ def auto_height(text: str, min_lines: int = 2, line_width: int = 80) -> int:
     return max(68, lines * 26 + 16)
 
 
+def delta_text(delta: Any, field: str) -> str:
+    """讀取 delta 上的欄位；DeepSeek 擴展欄位可能落在 model_extra。"""
+    value = getattr(delta, field, None)
+    if value is None:
+        extra = getattr(delta, "model_extra", None) or {}
+        value = extra.get(field)
+    return value or ""
+
+
 if "chats" not in st.session_state:
     st.session_state.chats = {}
 
@@ -143,6 +190,50 @@ delete_turn_id = None
 
 # ---------------- 左側控制欄 ----------------
 with st.sidebar:
+    st.header("🤖 模型與推理")
+
+    if "model_choice" not in st.session_state:
+        st.session_state.model_choice = resolve_default_model()
+    selected_model = (
+        st.selectbox(
+            "模型",
+            MODEL_OPTIONS,
+            key="model_choice",
+            help="切換後只影響之後的新問答。",
+        )
+        or MODEL_OPTIONS[0]
+    )
+    if MODEL not in MODEL_CAPS:
+        st.caption(
+            f"⚠️ 環境變數 DEEPSEEK_MODEL=`{MODEL}` 不在支援清單，"
+            f"已改用 `{MODEL_OPTIONS[0]}`。"
+        )
+
+    caps = MODEL_CAPS[selected_model]
+
+    st.caption(
+        "能力："
+        f"思考 {'✅' if caps['thinking'] else '❌'}｜"
+        f"圖片 {'✅' if caps['vision'] else '❌'}｜"
+        f"聯網 {'✅' if caps['native_search'] else '❌'}｜"
+        f"PDF {'✅' if caps['files_api'] else '❌'}"
+    )
+    if not caps["vision"]:
+        st.caption(f"⚠️ `{selected_model}` 不支援圖片輸入。")
+
+    use_thinking = st.toggle(
+        "🧠 深度思考",
+        value=True,
+        key="use_thinking",
+        disabled=not caps["thinking"],
+        help=(
+            "開啟後會先輸出思考過程，再給正式回答。"
+            if caps["thinking"]
+            else f"`{selected_model}` 不支援思考模式。"
+        ),
+    )
+
+    st.divider()
     st.header("💬 對話列表")
 
     if st.button("➕ 新增對話", use_container_width=True, type="primary"):
@@ -265,7 +356,7 @@ with st.sidebar:
     preview_msgs = build_messages(chat)
     total_chars = sum(len(m["content"]) for m in preview_msgs)
     st.write(f"帶入舊問題：**{active_q}** 則｜帶入舊答案：**{active_a}** 則")
-    st.caption(f"預估送出字元數：約 {total_chars} 字｜模型：`{MODEL}`")
+    st.caption(f"預估送出字元數：約 {total_chars} 字｜模型：`{selected_model}`")
 
 # 刪除請求（由側欄發出）統一在這裡處理
 if delete_turn_id is not None:
@@ -299,37 +390,105 @@ for idx, turn in enumerate(chat["turns"], 1):
         height=auto_height(turn["assistant"]),
         label_visibility="collapsed",
     )
+    if turn.get("reasoning"):
+        with st.expander(
+            f"🧠 思考過程（{turn.get('reasoning_seconds', 0.0):.1f} 秒）",
+            expanded=False,
+        ):
+            st.markdown(turn["reasoning"])
 
 # ---------------- 底部輸入與串流回覆 ----------------
 new_question = st.chat_input("輸入新問題...")
 
 if new_question:
     messages = build_messages(chat, new_question=new_question)
+    thinking_enabled = use_thinking and caps["thinking"]
 
     with st.chat_message("user"):
         st.write(new_question)
 
+    reasoning_text = ""
+    answer_text = ""
+    reasoning_seconds = 0.0
+    error_message: str | None = None
+
     with st.chat_message("assistant"):
-        stream = client.chat.completions.create(
-            model=MODEL,
-            messages=messages,
-            stream=True,
-        )
+        # 思考區塊先建立，確保它永遠在正式回答上方。
+        reasoning_slot = st.empty()
+        status = None
+        reasoning_ph = None
+        if thinking_enabled:
+            status = reasoning_slot.status("🧠 思考中…", expanded=False)
+            reasoning_ph = status.empty()
+        answer_ph = st.empty()
 
-        def token_generator():
+        first_reasoning_at: float | None = None
+        last_reasoning_at: float | None = None
+        started_at = time.perf_counter()
+
+        create_kwargs: dict[str, Any] = {
+            "model": selected_model,
+            "messages": messages,
+            "stream": True,
+            "extra_body": {
+                "thinking": {"type": "enabled" if thinking_enabled else "disabled"}
+            },
+        }
+        if thinking_enabled:
+            create_kwargs["reasoning_effort"] = "high"
+
+        try:
+            stream = client.chat.completions.create(**create_kwargs)
             for chunk in stream:
-                delta = chunk.choices[0].delta.content
-                if delta:
-                    yield delta
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
 
-        answer = st.write_stream(token_generator())
+                reasoning_piece = delta_text(delta, "reasoning_content")
+                if reasoning_piece and reasoning_ph is not None:
+                    now = time.perf_counter()
+                    if first_reasoning_at is None:
+                        first_reasoning_at = now
+                    last_reasoning_at = now
+                    reasoning_text += reasoning_piece
+                    reasoning_ph.markdown(reasoning_text)
 
-    chat["turns"].append(
-        make_turn(
-            user=new_question,
-            assistant=answer or "",
-            include_q=chat["default_include_q"],
-            include_a=chat["default_include_a"],
+                content_piece = delta.content or ""
+                if content_piece:
+                    answer_text += content_piece
+                    answer_ph.markdown(answer_text)
+
+            if not answer_text:
+                error_message = "模型沒有回傳任何內容。"
+        except Exception as exc:  # 顯示錯誤即可，不要讓整頁掛掉
+            error_message = str(exc)
+        finally:
+            if status is not None:
+                if reasoning_text:
+                    end_at = last_reasoning_at or time.perf_counter()
+                    start_reasoning = first_reasoning_at or started_at
+                    reasoning_seconds = max(0.0, end_at - start_reasoning)
+                    status.update(
+                        label=f"🧠 已思考（{reasoning_seconds:.1f} 秒）",
+                        state="complete",
+                    )
+                else:
+                    reasoning_slot.empty()
+
+        if error_message:
+            st.error(f"呼叫模型失敗：{error_message}")
+
+    if error_message is None:
+        chat["turns"].append(
+            make_turn(
+                user=new_question,
+                assistant=answer_text,
+                include_q=chat["default_include_q"],
+                include_a=chat["default_include_a"],
+                reasoning=reasoning_text,
+                reasoning_seconds=reasoning_seconds,
+                thinking=thinking_enabled,
+                model=selected_model,
+            )
         )
-    )
-    st.rerun()
+        st.rerun()
