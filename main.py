@@ -1,8 +1,12 @@
+import base64
+import hashlib
 import math
 import os
+import re
 import time
 import unicodedata
 import uuid
+from pathlib import Path
 from typing import Any
 
 import streamlit as st
@@ -54,6 +58,11 @@ MODEL_CAPS: dict[str, dict[str, bool]] = {
 }
 MODEL_OPTIONS = list(MODEL_CAPS)
 
+UPLOAD_DIR = Path("uploads")
+MAX_IMAGES = 4
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "gif"]
+
 
 def resolve_default_model() -> str:
     return MODEL if MODEL in MODEL_CAPS else MODEL_OPTIONS[0]
@@ -86,6 +95,7 @@ def make_turn(
     reasoning_seconds: float = 0.0,
     thinking: bool = False,
     model: str | None = None,
+    images: list[dict[str, Any]] | None = None,
 ) -> dict:
     return {
         "id": uuid.uuid4().hex[:8],
@@ -97,6 +107,7 @@ def make_turn(
         "reasoning_seconds": reasoning_seconds,
         "thinking": thinking,
         "model": model,
+        "images": images or [],
     }
 
 
@@ -117,8 +128,12 @@ def rename_chat(chat_id: str) -> None:
     st.session_state.chats[chat_id]["name"] = st.session_state[f"name_{chat_id}"]
 
 
-def build_messages(chat_obj: dict, new_question: str | None = None) -> list[dict[str, str]]:
-    messages: list[dict[str, str]] = [
+def build_messages(
+    chat_obj: dict,
+    new_question: str | None = None,
+    new_images: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [
         {"role": "system", "content": chat_obj["system_prompt"]}
     ]
     past_only_questions: list[str] = []
@@ -137,7 +152,20 @@ def build_messages(chat_obj: dict, new_question: str | None = None) -> list[dict
         )
 
     if new_question is not None:
-        messages.append({"role": "user", "content": new_question})
+        if new_images:
+            content: list[dict[str, Any]] = [{"type": "text", "text": new_question}]
+            for image in new_images:
+                content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:{image['mime']};base64,{image['b64']}"
+                        },
+                    }
+                )
+            messages.append({"role": "user", "content": content})
+        else:
+            messages.append({"role": "user", "content": new_question})
 
     return messages
 
@@ -171,6 +199,84 @@ def delta_text(delta: Any, field: str) -> str:
     return value or ""
 
 
+def detect_image_mime(data: bytes) -> str | None:
+    """依檔案內容判斷格式，不信任副檔名。"""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def save_upload(data: bytes, original_name: str) -> tuple[str, Path]:
+    digest = hashlib.sha256(data).hexdigest()
+    safe_name = re.sub(r"[^\w.\-]+", "_", Path(original_name).name).strip("._") or "image"
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    path = UPLOAD_DIR / f"{digest[:16]}_{safe_name}"
+    if not path.exists():
+        path.write_bytes(data)
+    return digest, path
+
+
+def add_image_attachments(
+    files: list[tuple[str, bytes]],
+    pending: list[dict[str, Any]],
+    rejected: set[str],
+) -> tuple[list[dict[str, Any]], list[str], set[str]]:
+    """把新上傳的檔案併進 pending；回傳 (pending, 錯誤訊息, 已拒絕的 sha)。"""
+    errors: list[str] = []
+    seen = {item["sha"] for item in pending} | rejected
+
+    for name, data in files:
+        digest = hashlib.sha256(data).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+
+        if len(data) > MAX_IMAGE_BYTES:
+            rejected.add(digest)
+            errors.append(f"{name}：超過 10 MiB，已忽略。")
+            continue
+
+        mime = detect_image_mime(data)
+        if mime is None:
+            rejected.add(digest)
+            errors.append(f"{name}：格式不支援（僅 jpg / png / webp / gif），已忽略。")
+            continue
+
+        if len(pending) >= MAX_IMAGES:
+            rejected.add(digest)
+            errors.append(f"{name}：最多 {MAX_IMAGES} 張，已忽略。")
+            continue
+
+        try:
+            _, path = save_upload(data, name)
+        except OSError as exc:
+            rejected.add(digest)
+            errors.append(f"{name}：存檔失敗（{exc}），已忽略。")
+            continue
+
+        pending.append(
+            {
+                "sha": digest,
+                "name": name,
+                "mime": mime,
+                "b64": base64.b64encode(data).decode("ascii"),
+                "path": str(path),
+            }
+        )
+
+    return pending, errors, rejected
+
+
+def image_data_url(image: dict[str, Any]) -> str:
+    return f"data:{image['mime']};base64,{image['b64']}"
+
+
 if "chats" not in st.session_state:
     st.session_state.chats = {}
 
@@ -185,6 +291,15 @@ chat = st.session_state.chats[cid]
 
 chat.setdefault("default_include_q", True)
 chat.setdefault("default_include_a", True)
+
+if "pending_images" not in st.session_state:
+    st.session_state.pending_images = []
+if "img_rejected" not in st.session_state:
+    st.session_state.img_rejected = set()
+if "img_ignored" not in st.session_state:
+    st.session_state.img_ignored = set()
+if "uploader_seq" not in st.session_state:
+    st.session_state.uploader_seq = 0
 
 delete_turn_id = None
 
@@ -382,6 +497,12 @@ for idx, turn in enumerate(chat["turns"], 1):
         height=auto_height(turn["user"]),
         label_visibility="collapsed",
     )
+    turn_images = turn.get("images") or []
+    if turn_images:
+        image_cols = st.columns(len(turn_images))
+        for image_col, image in zip(image_cols, turn_images, strict=False):
+            with image_col:
+                st.image(image_data_url(image), width=140)
     turn["assistant"] = st.text_area(
         "回答",
         value=turn["assistant"],
@@ -397,15 +518,102 @@ for idx, turn in enumerate(chat["turns"], 1):
         ):
             st.markdown(turn["reasoning"])
 
+# ---------------- 圖片附件 ----------------
+pending_images: list[dict[str, Any]] = st.session_state.pending_images
+
+uploaded_images = st.file_uploader(
+    f"附加圖片（最多 {MAX_IMAGES} 張，每張 ≤ 10 MiB）",
+    type=IMAGE_EXTENSIONS,
+    accept_multiple_files=True,
+    disabled=not caps["vision"],
+    key=f"img_uploader_{st.session_state.uploader_seq}",
+    help=(
+        "支援拖拽或選檔；格式 jpg / png / webp / gif。"
+        if caps["vision"]
+        else f"`{selected_model}` 不支援圖片輸入。"
+    ),
+)
+
+if caps["vision"]:
+    uploaded_files = [
+        (f.name, f.getvalue()) for f in (uploaded_images or [])
+    ]
+    # 上傳器是目前檔案清單的唯一真相：使用者按上傳區的 X 移除時，這裡同步清掉。
+    current_shas = {
+        hashlib.sha256(data).hexdigest() for _, data in uploaded_files
+    }
+    pending_images = [
+        item for item in pending_images if item["sha"] in current_shas
+    ]
+    rejected_now = {
+        sha for sha in st.session_state.img_rejected if sha in current_shas
+    }
+    ignored_now = {
+        sha for sha in st.session_state.img_ignored if sha in current_shas
+    }
+
+    pending_images, image_errors, rejected_all = add_image_attachments(
+        uploaded_files,
+        pending_images,
+        rejected_now | ignored_now,
+    )
+    st.session_state.pending_images = pending_images
+    st.session_state.img_rejected = rejected_all - ignored_now
+    st.session_state.img_ignored = ignored_now
+
+    for message in image_errors:
+        st.error(message)
+
+if pending_images:
+    if not caps["vision"]:
+        st.warning(
+            f"`{selected_model}` 不支援圖片，送出時會忽略這 {len(pending_images)} 張圖。"
+        )
+    else:
+        st.caption("要移除圖片，請按縮圖下方的「✕ 移除」。")
+
+    image_cols = st.columns(len(pending_images))
+    for image_col, image in zip(image_cols, pending_images, strict=False):
+        with image_col:
+            st.image(image_data_url(image), width=140)
+            st.caption(image["name"])
+            if st.button(
+                "✕ 移除",
+                key=f"rm_img_{image['sha']}",
+                use_container_width=True,
+            ):
+                remaining = [
+                    item for item in pending_images if item["sha"] != image["sha"]
+                ]
+                st.session_state.pending_images = remaining
+                st.session_state.img_ignored = set(st.session_state.img_ignored) | {
+                    image["sha"]
+                }
+                if not remaining:
+                    st.session_state.img_rejected = set()
+                    st.session_state.img_ignored = set()
+                    st.session_state.uploader_seq += 1
+                st.rerun()
+
 # ---------------- 底部輸入與串流回覆 ----------------
 new_question = st.chat_input("輸入新問題...")
 
 if new_question:
-    messages = build_messages(chat, new_question=new_question)
+    images_for_request = pending_images if caps["vision"] else []
+    messages = build_messages(
+        chat, new_question=new_question, new_images=images_for_request
+    )
     thinking_enabled = use_thinking and caps["thinking"]
+
+    if pending_images and not caps["vision"]:
+        st.warning(
+            f"`{selected_model}` 不支援圖片，本次已忽略 {len(pending_images)} 張圖。"
+        )
 
     with st.chat_message("user"):
         st.write(new_question)
+        for image in images_for_request:
+            st.image(image_data_url(image), width=180)
 
     reasoning_text = ""
     answer_text = ""
@@ -489,6 +697,12 @@ if new_question:
                 reasoning_seconds=reasoning_seconds,
                 thinking=thinking_enabled,
                 model=selected_model,
+                images=images_for_request,
             )
         )
+        # 送出後清空待附加圖片，並換一個上傳器 key 讓元件重置。
+        st.session_state.pending_images = []
+        st.session_state.img_rejected = set()
+        st.session_state.img_ignored = set()
+        st.session_state.uploader_seq += 1
         st.rerun()
