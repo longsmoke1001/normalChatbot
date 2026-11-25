@@ -1,4 +1,6 @@
+import math
 import os
+import unicodedata
 import uuid
 
 import streamlit as st
@@ -8,6 +10,22 @@ from openai import OpenAI
 load_dotenv()
 
 st.set_page_config(page_title="DeepSeek Prompt Studio", layout="wide")
+
+# 讓文字框高度跟著內容自動伸縮（不支援 field-sizing 的瀏覽器由 Python 端估算高度）
+st.markdown(
+    """
+    <style>
+    @supports (field-sizing: content) {
+        div[data-testid="stTextArea"] textarea {
+            field-sizing: content;
+            height: auto !important;
+            min-height: 4rem;
+        }
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
 BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
@@ -86,6 +104,26 @@ def build_messages(chat_obj: dict, new_question: str | None = None) -> list[dict
     return messages
 
 
+def turn_flags(turn: dict) -> str:
+    return (
+        f"問題 {'✅' if turn['include_q'] else '❌'}｜"
+        f"答案 {'✅' if turn['include_a'] else '❌'}"
+    )
+
+
+def display_width(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
+
+
+def auto_height(text: str, min_lines: int = 2, line_width: int = 80) -> int:
+    """依文字長度估一個夠用的高度，避免空白一大塊。"""
+    lines = 0
+    for raw in text.split("\n") or [""]:
+        lines += max(1, math.ceil(display_width(raw) / line_width))
+    lines = max(min_lines, lines)
+    return max(68, lines * 26 + 16)
+
+
 if "chats" not in st.session_state:
     st.session_state.chats = {}
 
@@ -100,6 +138,8 @@ chat = st.session_state.chats[cid]
 
 chat.setdefault("default_include_q", True)
 chat.setdefault("default_include_a", True)
+
+delete_turn_id = None
 
 # ---------------- 左側控制欄 ----------------
 with st.sidebar:
@@ -188,6 +228,36 @@ with st.sidebar:
         chat["turns"].clear()
         st.rerun()
 
+    # ---------- 每則問答的帶入開關（從正面移過來） ----------
+    st.divider()
+    st.subheader("🎛️ 每則問答帶入設定")
+
+    if not chat["turns"]:
+        st.caption("目前沒有問答紀錄。")
+    else:
+        with st.expander("展開／收起逐則設定", expanded=True):
+            for idx, turn in enumerate(chat["turns"], 1):
+                tid = turn["id"]
+                preview_lines = turn["user"].strip().splitlines() or ["（空白問題）"]
+                preview = preview_lines[0][:28]
+                st.caption(f"第 {idx} 則：{preview}")
+
+                cq, ca, cd = st.columns([1, 1, 0.5])
+                turn["include_q"] = cq.checkbox(
+                    "問題",
+                    value=turn["include_q"],
+                    key=f"{cid}_{tid}_q",
+                    help="下一輪是否帶入這一則的問題",
+                )
+                turn["include_a"] = ca.checkbox(
+                    "答案",
+                    value=turn["include_a"],
+                    key=f"{cid}_{tid}_a",
+                    help="下一輪是否帶入這一則的回答",
+                )
+                if cd.button("🗑️", key=f"{cid}_{tid}_del", help="刪除這一則"):
+                    delete_turn_id = tid
+
     st.divider()
     st.subheader("📊 上下文統計")
     active_q = sum(1 for t in chat["turns"] if t["include_q"])
@@ -197,43 +267,38 @@ with st.sidebar:
     st.write(f"帶入舊問題：**{active_q}** 則｜帶入舊答案：**{active_a}** 則")
     st.caption(f"預估送出字元數：約 {total_chars} 字｜模型：`{MODEL}`")
 
-# ---------------- 主畫面 ----------------
-st.title(f"DeepSeek Prompt Studio — {chat['name']}")
-
-delete_turn_id = None
-for turn in chat["turns"]:
-    tid = turn["id"]
-    with st.container(border=True):
-        c1, c2, c3 = st.columns([3, 3, 1])
-        turn["include_q"] = c1.checkbox(
-            "下輪帶入此問題",
-            value=turn["include_q"],
-            key=f"{cid}_{tid}_q",
-        )
-        turn["include_a"] = c2.checkbox(
-            "下輪帶入此答案",
-            value=turn["include_a"],
-            key=f"{cid}_{tid}_a",
-        )
-        if c3.button("刪除", key=f"{cid}_{tid}_del"):
-            delete_turn_id = tid
-
-        turn["user"] = st.text_area(
-            "問題",
-            value=turn["user"],
-            key=f"{cid}_{tid}_u_txt",
-            height=70,
-        )
-        turn["assistant"] = st.text_area(
-            "回答",
-            value=turn["assistant"],
-            key=f"{cid}_{tid}_a_txt",
-            height=110,
-        )
-
+# 刪除請求（由側欄發出）統一在這裡處理
 if delete_turn_id is not None:
     chat["turns"] = [t for t in chat["turns"] if t["id"] != delete_turn_id]
     st.rerun()
+
+# ---------------- 主畫面 ----------------
+st.title(f"DeepSeek Prompt Studio — {chat['name']}")
+
+if not chat["turns"]:
+    st.caption("尚無問答，直接在下方輸入第一個問題即可。")
+
+for idx, turn in enumerate(chat["turns"], 1):
+    tid = turn["id"]
+    if idx > 1:
+        st.divider()
+    st.caption(f"第 {idx} 則　·　下輪帶入：{turn_flags(turn)}")
+    turn["user"] = st.text_area(
+        "問題",
+        value=turn["user"],
+        key=f"{cid}_{tid}_u_txt",
+        placeholder="問題",
+        height=auto_height(turn["user"]),
+        label_visibility="collapsed",
+    )
+    turn["assistant"] = st.text_area(
+        "回答",
+        value=turn["assistant"],
+        key=f"{cid}_{tid}_a_txt",
+        placeholder="回答",
+        height=auto_height(turn["assistant"]),
+        label_visibility="collapsed",
+    )
 
 # ---------------- 底部輸入與串流回覆 ----------------
 new_question = st.chat_input("輸入新問題...")
