@@ -44,6 +44,43 @@ st.markdown(
             min-height: 4rem;
         }
     }
+    [class*="st-key-img_uploader_"] [data-testid="stFileUploader"] {
+        width: auto;
+    }
+    [class*="st-key-img_uploader_"] [data-testid="stFileUploaderDropzone"] {
+        padding: 0 !important;
+        width: 2.5rem;
+        height: 2.5rem;
+        min-height: 2.5rem;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid rgba(128, 128, 128, 0.35);
+        border-radius: 0.5rem;
+        background: transparent;
+        overflow: hidden;
+    }
+    [class*="st-key-img_uploader_"] [data-testid="stFileUploaderDropzoneInstructions"] {
+        display: none;
+    }
+    [class*="st-key-img_uploader_"] [data-testid="stFileUploaderDropzone"] button {
+        width: 2.5rem;
+        height: 2.5rem;
+        min-height: 0;
+        padding: 0;
+        border: none;
+        background: transparent;
+        font-size: 0;
+        gap: 0;
+    }
+    [class*="st-key-img_uploader_"] [data-testid="stFileUploaderDropzone"] button span {
+        display: none;
+    }
+    [class*="st-key-img_uploader_"] [data-testid="stFileUploaderDropzone"] button::after {
+        content: "📎";
+        font-size: 1.15rem;
+        line-height: 1;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -247,6 +284,43 @@ def load_chats() -> dict[str, dict]:
     with SessionLocal() as session:
         chats = session.scalars(select(Chat).order_by(Chat.created_at)).all()
         return {chat.id: chat_to_dict(chat) for chat in chats}
+
+
+def question_chat_title(question: str, limit: int = 20) -> str:
+    normalized = " ".join(question.split())
+    if not normalized:
+        return ""
+    return normalized[:limit] + ("…" if len(normalized) > limit else "")
+
+
+def is_default_chat_name(name: str) -> bool:
+    return re.fullmatch(r"對話\s*\d+", name.strip()) is not None
+
+
+def auto_name_chats() -> None:
+    for chat_id, chat_obj in st.session_state.chats.items():
+        if not is_default_chat_name(chat_obj["name"]):
+            continue
+        first_question = next(
+            (
+                " ".join(turn["user"].split())
+                for turn in chat_obj["turns"]
+                if turn["user"].strip()
+            ),
+            "",
+        )
+        if not first_question:
+            continue
+        new_name = question_chat_title(first_question)
+        chat_obj["name"] = new_name
+        with SessionLocal() as session:
+            db_chat = session.get(Chat, chat_id)
+            if db_chat is not None:
+                db_chat.name = new_name
+                session.commit()
+        name_key = f"name_{chat_id}"
+        if name_key in st.session_state:
+            st.session_state[name_key] = new_name
 
 
 def create_chat(
@@ -611,6 +685,8 @@ chat = st.session_state.chats[cid]
 chat.setdefault("default_include_q", True)
 chat.setdefault("default_include_a", True)
 
+auto_name_chats()
+
 if "pending_images" not in st.session_state:
     st.session_state.pending_images = []
 if "img_rejected" not in st.session_state:
@@ -626,35 +702,13 @@ truncate_from_idx: int | None = None
 
 # ---------------- 左側控制欄 ----------------
 with st.sidebar:
-    with st.expander("🤖 模型與推理", expanded=True):
-        if "model_choice" not in st.session_state:
-            st.session_state.model_choice = resolve_default_model()
-        selected_model = (
-            st.selectbox(
-                "模型",
-                MODEL_OPTIONS,
-                key="model_choice",
-                help="切換後只影響之後的新問答。",
-            )
-            or MODEL_OPTIONS[0]
-        )
-        if MODEL not in MODEL_CAPS:
-            st.caption(
-                f"⚠️ 環境變數 DEEPSEEK_MODEL=`{MODEL}` 不在支援清單，"
-                f"已改用 `{MODEL_OPTIONS[0]}`。"
-            )
-
-        caps = MODEL_CAPS[selected_model]
-
-        st.caption(
-            "能力："
-            f"思考 {'✅' if caps['thinking'] else '❌'}｜"
-            f"圖片 {'✅' if caps['vision'] else '❌'}｜"
-            f"聯網 {'✅' if caps['native_search'] else '❌'}｜"
-            f"PDF {'✅' if caps['files_api'] else '❌'}"
-        )
-        if not caps["vision"]:
-            st.caption(f"⚠️ `{selected_model}` 不支援圖片輸入。")
+    if "model_choice" not in st.session_state:
+        st.session_state.model_choice = resolve_default_model()
+    selected_model = st.session_state.model_choice or MODEL_OPTIONS[0]
+    if selected_model not in MODEL_CAPS:
+        selected_model = MODEL_OPTIONS[0]
+        st.session_state.model_choice = selected_model
+    caps = MODEL_CAPS[selected_model]
 
     with st.expander("💬 對話列表", expanded=True):
         template_names = list(SYSTEM_PROMPT_TEMPLATES)
@@ -663,6 +717,11 @@ with st.sidebar:
             template_names,
             index=template_names.index("Default technical assistant"),
             key="new_chat_template",
+        )
+        st.caption("模板 System Prompt：")
+        st.code(
+            SYSTEM_PROMPT_TEMPLATES[new_chat_template] or "（空白）",
+            language=None,
         )
         if st.button("➕ 新增對話", use_container_width=True, type="primary"):
             create_chat(
@@ -862,6 +921,29 @@ with st.sidebar:
                     key=f"export_note_{selected_note_id}",
                 )
 
+    with st.expander("🤖 模型與推理", expanded=True):
+        st.selectbox(
+            "模型",
+            MODEL_OPTIONS,
+            index=MODEL_OPTIONS.index(selected_model),
+            key="model_choice",
+            help="切換後只影響之後的新問答。",
+        )
+        if MODEL not in MODEL_CAPS:
+            st.caption(
+                f"⚠️ 環境變數 DEEPSEEK_MODEL=`{MODEL}` 不在支援清單，"
+                f"已改用 `{MODEL_OPTIONS[0]}`。"
+            )
+        st.caption(
+            "能力："
+            f"思考 {'✅' if caps['thinking'] else '❌'}｜"
+            f"圖片 {'✅' if caps['vision'] else '❌'}｜"
+            f"聯網 {'✅' if caps['native_search'] else '❌'}｜"
+            f"PDF {'✅' if caps['files_api'] else '❌'}"
+        )
+        if not caps["vision"]:
+            st.caption(f"⚠️ `{selected_model}` 不支援圖片輸入。")
+
 # 刪除請求（由側欄發出）統一在這裡處理
 if truncate_from_idx is not None:
     delete_turns(chat, truncate_from_idx)
@@ -880,8 +962,6 @@ for idx, turn in enumerate(chat["turns"], 1):
         st.divider()
     editing = tid in st.session_state.editing_turns
     header_col, edit_col = st.columns([12, 1])
-    with header_col:
-        st.caption(f"第 {idx} 則")
     with st.chat_message("user"):
         if editing:
             turn["user"] = st.text_area(
@@ -951,81 +1031,6 @@ persist_turn_edits(chat)
 # ---------------- 圖片附件 ----------------
 pending_images: list[dict[str, Any]] = st.session_state.pending_images
 
-with st.popover("📎", help="附加圖片"):
-    uploaded_images = st.file_uploader(
-        f"附加圖片（最多 {MAX_IMAGES} 張，每張 ≤ 10 MiB）",
-        type=IMAGE_EXTENSIONS,
-        accept_multiple_files=True,
-        disabled=not caps["vision"],
-        key=f"img_uploader_{st.session_state.uploader_seq}",
-        help=(
-            "支援拖拽或選檔；格式 jpg / png / webp / gif。"
-            if caps["vision"]
-            else f"`{selected_model}` 不支援圖片輸入。"
-        ),
-    )
-
-if caps["vision"]:
-    uploaded_files = [
-        (f.name, f.getvalue()) for f in (uploaded_images or [])
-    ]
-    # 上傳器是目前檔案清單的唯一真相：使用者按上傳區的 X 移除時，這裡同步清掉。
-    current_shas = {
-        hashlib.sha256(data).hexdigest() for _, data in uploaded_files
-    }
-    pending_images = [
-        item for item in pending_images if item["sha"] in current_shas
-    ]
-    rejected_now = {
-        sha for sha in st.session_state.img_rejected if sha in current_shas
-    }
-    ignored_now = {
-        sha for sha in st.session_state.img_ignored if sha in current_shas
-    }
-
-    pending_images, image_errors, rejected_all = add_image_attachments(
-        uploaded_files,
-        pending_images,
-        rejected_now | ignored_now,
-    )
-    st.session_state.pending_images = pending_images
-    st.session_state.img_rejected = rejected_all - ignored_now
-    st.session_state.img_ignored = ignored_now
-
-    for message in image_errors:
-        st.error(message)
-
-if pending_images:
-    if not caps["vision"]:
-        st.warning(
-            f"`{selected_model}` 不支援圖片，送出時會忽略這 {len(pending_images)} 張圖。"
-        )
-    else:
-        st.caption("要移除圖片，請按縮圖下方的「✕ 移除」。")
-
-    image_cols = st.columns(len(pending_images))
-    for image_col, image in zip(image_cols, pending_images, strict=False):
-        with image_col:
-            st.image(image_data_url(image), width=140)
-            st.caption(image["name"])
-            if st.button(
-                "✕ 移除",
-                key=f"rm_img_{image['sha']}",
-                use_container_width=True,
-            ):
-                remaining = [
-                    item for item in pending_images if item["sha"] != image["sha"]
-                ]
-                st.session_state.pending_images = remaining
-                st.session_state.img_ignored = set(st.session_state.img_ignored) | {
-                    image["sha"]
-                }
-                if not remaining:
-                    st.session_state.img_rejected = set()
-                    st.session_state.img_ignored = set()
-                    st.session_state.uploader_seq += 1
-                st.rerun()
-
 # ---------------- 底部輸入與串流回覆 ----------------
 control_cols = st.columns([1.2, 1, 1], vertical_alignment="bottom")
 with control_cols[0]:
@@ -1055,7 +1060,78 @@ with control_cols[2]:
         help="關閉表示不使用 emoji。",
     )
 
-new_question = st.chat_input("輸入新問題...")
+image_preview_container = st.container()
+chat_container = st.container()
+
+input_cols = st.columns([1, 30], vertical_alignment="bottom")
+with input_cols[0]:
+    uploaded_images = st.file_uploader(
+        "附加圖片",
+        type=IMAGE_EXTENSIONS,
+        accept_multiple_files=True,
+        disabled=not caps["vision"],
+        key=f"img_uploader_{st.session_state.uploader_seq}",
+        label_visibility="collapsed",
+        help=(
+            "附加圖片（最多 4 張，每張 ≤ 10 MiB）；"
+            "支援 jpg / png / webp / gif。"
+            if caps["vision"]
+            else f"`{selected_model}` 不支援圖片輸入。"
+        ),
+    )
+with input_cols[1]:
+    new_question = st.chat_input("輸入新問題...")
+
+if caps["vision"] and uploaded_images:
+    uploaded_files = [
+        (f.name, f.getvalue()) for f in uploaded_images
+    ]
+    ignored_now = set(st.session_state.img_ignored)
+    rejected_now = set(st.session_state.img_rejected) | ignored_now
+    pending_images, image_errors, rejected_all = add_image_attachments(
+        uploaded_files,
+        pending_images,
+        rejected_now,
+    )
+    st.session_state.pending_images = pending_images
+    st.session_state.img_rejected = rejected_all - ignored_now
+    st.session_state.img_errors = image_errors
+    st.session_state.uploader_seq += 1
+    st.rerun()
+
+with image_preview_container:
+    for message in st.session_state.pop("img_errors", []):
+        st.error(message)
+    if pending_images:
+        if not caps["vision"]:
+            st.warning(
+                f"`{selected_model}` 不支援圖片，送出時會忽略這 {len(pending_images)} 張圖。"
+            )
+        else:
+            st.caption("要移除圖片，請按縮圖下方的「✕ 移除」。")
+
+        image_cols = st.columns(len(pending_images))
+        for image_col, image in zip(image_cols, pending_images, strict=False):
+            with image_col:
+                st.image(image_data_url(image), width=140)
+                st.caption(image["name"])
+                if st.button(
+                    "✕ 移除",
+                    key=f"rm_img_{image['sha']}",
+                    use_container_width=True,
+                ):
+                    remaining = [
+                        item for item in pending_images if item["sha"] != image["sha"]
+                    ]
+                    st.session_state.pending_images = remaining
+                    st.session_state.img_ignored = set(
+                        st.session_state.img_ignored
+                    ) | {image["sha"]}
+                    if not remaining:
+                        st.session_state.img_rejected = set()
+                        st.session_state.img_ignored = set()
+                        st.session_state.uploader_seq += 1
+                    st.rerun()
 
 if new_question:
     images_for_request = pending_images if caps["vision"] else []
@@ -1069,11 +1145,11 @@ if new_question:
     thinking_enabled = use_thinking and caps["thinking"]
 
     if pending_images and not caps["vision"]:
-        st.warning(
+        chat_container.warning(
             f"`{selected_model}` 不支援圖片，本次已忽略 {len(pending_images)} 張圖。"
         )
 
-    with st.chat_message("user"):
+    with chat_container.chat_message("user"):
         st.write(new_question)
         for image in images_for_request:
             st.image(image_data_url(image), width=180)
@@ -1084,7 +1160,7 @@ if new_question:
     error_message: str | None = None
     usage_obj: Any = None
 
-    with st.chat_message("assistant"):
+    with chat_container.chat_message("assistant"):
         # 思考區塊先建立，確保它永遠在正式回答上方。
         reasoning_slot = st.empty()
         status = None
@@ -1156,7 +1232,7 @@ if new_question:
                     reasoning_slot.empty()
 
         if error_message:
-            st.error(f"呼叫模型失敗：{error_message}")
+            chat_container.error(f"呼叫模型失敗：{error_message}")
 
     if error_message is None:
         if usage_obj is not None:
