@@ -81,6 +81,10 @@ st.markdown(
         font-size: 1.15rem;
         line-height: 1;
     }
+    .st-key-new_chat_button button {
+        border-style: dashed !important;
+        border-color: rgba(128, 128, 128, 0.6) !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -750,30 +754,58 @@ with st.sidebar:
     caps = MODEL_CAPS[selected_model]
 
     with st.expander("💬 對話列表", expanded=True):
-        template_names = list(st.session_state.prompt_templates)
-        new_chat_template = st.selectbox(
-            "新對話模板",
-            template_names,
-            index=(
-                template_names.index("Default technical assistant")
-                if "Default technical assistant" in template_names
-                else 0
-            ),
-            key="new_chat_template",
-        )
-        st.caption("模板 System Prompt：")
-        st.text_area(
-            label="模板內容",
-            value=st.session_state.prompt_templates[new_chat_template] or "（空白）",
-            height=300,          # 高度可自訂
-            disabled=True,       # 只看不編輯（若想能改可設 False）
-            label_visibility="collapsed",  # 隱藏標籤，保留 caption
-        )
-        if st.button("➕ 新增對話", use_container_width=True, type="primary"):
-            create_chat(
-                system_prompt=st.session_state.prompt_templates[new_chat_template]
-            )
+        if st.button(
+            "➕ 新增對話",
+            key="new_chat_button",
+            use_container_width=True,
+            type="secondary",
+        ):
+            st.session_state.show_new_chat_form = True
             st.rerun()
+
+        if st.session_state.get("show_new_chat_form"):
+            template_names = list(st.session_state.prompt_templates)
+            new_chat_template = st.selectbox(
+                "新對話模板",
+                template_names,
+                index=(
+                    template_names.index("Default technical assistant")
+                    if "Default technical assistant" in template_names
+                    else 0
+                ),
+                key="new_chat_template",
+            )
+            st.caption("模板 System Prompt：")
+            st.text_area(
+                label="模板內容",
+                value=st.session_state.prompt_templates[new_chat_template] or "（空白）",
+                height=300,          # 高度可自訂
+                disabled=True,       # 只看不編輯（若想能改可設 False）
+                label_visibility="collapsed",  # 隱藏標籤，保留 caption
+            )
+            confirm_col, cancel_col = st.columns(2)
+            with confirm_col:
+                if st.button(
+                    "確認",
+                    key="confirm_new_chat",
+                    use_container_width=True,
+                    type="primary",
+                ):
+                    create_chat(
+                        system_prompt=st.session_state.prompt_templates[
+                            new_chat_template
+                        ]
+                    )
+                    st.session_state.show_new_chat_form = False
+                    st.rerun()
+            with cancel_col:
+                if st.button(
+                    "取消",
+                    key="cancel_new_chat",
+                    use_container_width=True,
+                ):
+                    st.session_state.show_new_chat_form = False
+                    st.rerun()
 
         for _cid, _chat in list(st.session_state.chats.items()):
             active = _cid == cid
