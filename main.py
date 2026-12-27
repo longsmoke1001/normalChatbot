@@ -482,6 +482,31 @@ def save_prompt_template(name: str, system_prompt: str) -> None:
     st.session_state.prompt_templates[name] = system_prompt
 
 
+def delete_prompt_template(name: str) -> int:
+    template_prompt = st.session_state.prompt_templates.get(name)
+    with SessionLocal() as session:
+        db_template = session.get(PromptTemplate, name)
+        if db_template is not None:
+            session.delete(db_template)
+            session.commit()
+    st.session_state.prompt_templates.pop(name, None)
+    if template_prompt is None:
+        return 0
+    matching_ids = [
+        chat_id
+        for chat_id, chat_obj in list(st.session_state.chats.items())
+        if chat_obj["system_prompt"] == template_prompt
+    ]
+    for chat_id in matching_ids:
+        move_chat_to_trash(chat_id)
+    if st.session_state.current_chat_id not in st.session_state.chats:
+        if st.session_state.chats:
+            st.session_state.current_chat_id = next(iter(st.session_state.chats))
+        else:
+            create_chat()
+    return len(matching_ids)
+
+
 def apply_prompt_template(chat_id: str) -> None:
     chat_obj = st.session_state.chats[chat_id]
     if chat_obj["turns"]:
@@ -871,6 +896,20 @@ if "notes" not in st.session_state:
 if "prompt_templates" not in st.session_state:
     st.session_state.prompt_templates = load_prompt_templates()
 
+if st.session_state.get("new_chat_template") not in st.session_state.prompt_templates:
+    st.session_state.new_chat_template = (
+        "Default technical assistant"
+        if "Default technical assistant" in st.session_state.prompt_templates
+        else next(iter(st.session_state.prompt_templates))
+    )
+for _chat_id in st.session_state.chats:
+    _template_key = f"template_{_chat_id}"
+    if (
+        _template_key in st.session_state
+        and st.session_state[_template_key] not in st.session_state.prompt_templates
+    ):
+        del st.session_state[_template_key]
+
 if (
     "current_chat_id" not in st.session_state
     or st.session_state.current_chat_id not in st.session_state.chats
@@ -1057,6 +1096,78 @@ with st.sidebar:
                     save_prompt_template(clean_name, new_template_prompt)
                     st.session_state.template_flash = f"已新增模板：{clean_name}"
                     st.rerun()
+        with st.expander("🗂️ 模板管理", expanded=False):
+            for template_name, template_prompt in list(
+                st.session_state.prompt_templates.items()
+            ):
+                used_count = sum(
+                    1
+                    for _chat_obj in st.session_state.chats.values()
+                    if _chat_obj["system_prompt"] == template_prompt
+                )
+                info_col, delete_col = st.columns([4, 1])
+                with info_col:
+                    st.caption(
+                        f"{template_name}（{used_count} 個對話使用中）"
+                    )
+                with delete_col:
+                    if template_name in SYSTEM_PROMPT_TEMPLATES:
+                        st.caption("內建")
+                    else:
+                        if st.button(
+                            "🗑️",
+                            key=f"delete_template_{template_name}",
+                            help="刪除模板",
+                            use_container_width=True,
+                        ):
+                            if used_count > 0:
+                                st.session_state.pending_delete_template = (
+                                    template_name
+                                )
+                            else:
+                                delete_prompt_template(template_name)
+                                st.session_state.template_flash = (
+                                    f"已刪除模板：{template_name}"
+                                )
+                                st.rerun()
+
+            pending_delete = st.session_state.get("pending_delete_template")
+            if pending_delete in st.session_state.prompt_templates:
+                pending_prompt = st.session_state.prompt_templates[pending_delete]
+                pending_count = sum(
+                    1
+                    for _chat_obj in st.session_state.chats.values()
+                    if _chat_obj["system_prompt"] == pending_prompt
+                )
+                st.warning(
+                    f"模板「{pending_delete}」目前有 {pending_count} 個對話使用中。"
+                    "刪除模板會同時把這些對話移到垃圾桶。"
+                )
+                confirm_col, cancel_col = st.columns(2)
+                with confirm_col:
+                    if st.button(
+                        "確認刪除",
+                        key="confirm_delete_template",
+                        type="primary",
+                        use_container_width=True,
+                    ):
+                        removed_count = delete_prompt_template(pending_delete)
+                        st.session_state.pending_delete_template = None
+                        st.session_state.template_flash = (
+                            f"已刪除模板：{pending_delete}，"
+                            f"並移除 {removed_count} 個對話"
+                        )
+                        st.rerun()
+                with cancel_col:
+                    if st.button(
+                        "取消",
+                        key="cancel_delete_template",
+                        use_container_width=True,
+                    ):
+                        st.session_state.pending_delete_template = None
+                        st.rerun()
+            elif pending_delete is not None:
+                st.session_state.pending_delete_template = None
         undo_state = st.session_state.get("undo_truncate")
         undo_for_chat = bool(
             undo_state
