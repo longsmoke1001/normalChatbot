@@ -24,7 +24,9 @@ from sqlalchemy import (
     Text,
     create_engine,
     delete,
+    inspect as sa_inspect,
     select,
+    text,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
@@ -152,6 +154,9 @@ class Chat(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     turns: Mapped[list["Turn"]] = relationship(
         back_populates="chat",
         cascade="all, delete-orphan",
@@ -216,6 +221,12 @@ class PromptTemplate(Base):
 def get_engine() -> Engine:
     engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
+    chat_columns = {
+        col["name"] for col in sa_inspect(engine).get_columns("chats")
+    }
+    if "deleted_at" not in chat_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE chats ADD COLUMN deleted_at DATETIME"))
     return engine
 
 
@@ -298,8 +309,27 @@ def chat_to_dict(chat: Chat) -> dict:
 
 def load_chats() -> dict[str, dict]:
     with SessionLocal() as session:
-        chats = session.scalars(select(Chat).order_by(Chat.created_at)).all()
+        chats = session.scalars(
+            select(Chat)
+            .where(Chat.deleted_at.is_(None))
+            .order_by(Chat.created_at)
+        ).all()
         return {chat.id: chat_to_dict(chat) for chat in chats}
+
+
+def load_trashed_chats() -> dict[str, dict]:
+    with SessionLocal() as session:
+        chats = session.scalars(
+            select(Chat)
+            .where(Chat.deleted_at.is_not(None))
+            .order_by(Chat.deleted_at.desc())
+        ).all()
+        trashed: dict[str, dict] = {}
+        for chat in chats:
+            chat_dict = chat_to_dict(chat)
+            chat_dict["deleted_at"] = chat.deleted_at
+            trashed[chat.id] = chat_dict
+        return trashed
 
 
 def question_chat_title(question: str, limit: int = 20) -> str:
@@ -380,8 +410,41 @@ def delete_chat(chat_id: str) -> None:
     with SessionLocal() as session:
         db_chat = session.get(Chat, chat_id)
         if db_chat is not None:
+            db_chat.deleted_at = datetime.now(timezone.utc)
+            session.commit()
+
+
+def move_chat_to_trash(chat_id: str) -> None:
+    chat_obj = st.session_state.chats.pop(chat_id, None)
+    delete_chat(chat_id)
+    if chat_obj is not None:
+        chat_obj["deleted_at"] = datetime.now(timezone.utc)
+        st.session_state.trashed_chats[chat_id] = chat_obj
+    undo_state = st.session_state.get("undo_truncate")
+    if undo_state and undo_state.get("chat_id") == chat_id:
+        st.session_state.undo_truncate = None
+
+
+def restore_chat(chat_id: str) -> None:
+    with SessionLocal() as session:
+        db_chat = session.get(Chat, chat_id)
+        if db_chat is None:
+            return
+        db_chat.deleted_at = None
+        session.commit()
+        restored = chat_to_dict(db_chat)
+    st.session_state.trashed_chats.pop(chat_id, None)
+    st.session_state.chats[chat_id] = restored
+    st.session_state.current_chat_id = chat_id
+
+
+def permanently_delete_chat(chat_id: str) -> None:
+    with SessionLocal() as session:
+        db_chat = session.get(Chat, chat_id)
+        if db_chat is not None:
             session.delete(db_chat)
             session.commit()
+    st.session_state.trashed_chats.pop(chat_id, None)
 
 
 def persist_chat_fields(chat: dict) -> None:
@@ -462,14 +525,75 @@ def add_turn(chat_id: str, turn: dict) -> None:
         session.commit()
 
 
-def delete_turns(chat: dict, keep_count: int) -> None:
+def delete_turns(chat: dict, keep_count: int) -> list[dict]:
     removed = chat["turns"][keep_count:]
     chat["turns"] = chat["turns"][:keep_count]
     removed_ids = [turn["id"] for turn in removed]
+    snapshots: list[dict] = []
     if removed_ids:
         with SessionLocal() as session:
+            db_turns = session.scalars(
+                select(Turn).where(Turn.id.in_(removed_ids))
+            ).all()
+            db_by_id = {turn.id: turn for turn in db_turns}
+            for turn in removed:
+                db_turn = db_by_id.get(turn["id"])
+                snapshots.append(
+                    {
+                        "id": turn["id"],
+                        "user": turn["user"],
+                        "assistant": turn["assistant"],
+                        "reasoning": turn.get("reasoning", ""),
+                        "reasoning_seconds": turn.get("reasoning_seconds", 0.0),
+                        "thinking": turn.get("thinking", False),
+                        "model": turn.get("model"),
+                        "images": turn.get("images") or [],
+                        "created_at": (
+                            db_turn.created_at if db_turn is not None else None
+                        ),
+                    }
+                )
             session.execute(delete(Turn).where(Turn.id.in_(removed_ids)))
             session.commit()
+    return snapshots
+
+
+def restore_turns(chat: dict, snapshots: list[dict]) -> None:
+    if not snapshots:
+        return
+    with SessionLocal() as session:
+        for snapshot in snapshots:
+            if session.get(Turn, snapshot["id"]) is not None:
+                continue
+            db_turn = Turn(
+                id=snapshot["id"],
+                chat_id=chat["id"],
+                user=snapshot["user"],
+                assistant=snapshot["assistant"],
+                reasoning=snapshot.get("reasoning", ""),
+                reasoning_seconds=snapshot.get("reasoning_seconds", 0.0),
+                thinking=snapshot.get("thinking", False),
+                model=snapshot.get("model"),
+            )
+            if snapshot.get("created_at") is not None:
+                db_turn.created_at = snapshot["created_at"]
+            session.add(db_turn)
+        session.commit()
+    for snapshot in snapshots:
+        chat["turns"].append(
+            {
+                "id": snapshot["id"],
+                "user": snapshot["user"],
+                "assistant": snapshot["assistant"],
+                "include_q": True,
+                "include_a": True,
+                "reasoning": snapshot.get("reasoning", ""),
+                "reasoning_seconds": snapshot.get("reasoning_seconds", 0.0),
+                "thinking": snapshot.get("thinking", False),
+                "model": snapshot.get("model"),
+                "images": snapshot.get("images") or [],
+            }
+        )
 
 
 def note_to_dict(note: Note) -> dict:
@@ -738,6 +862,9 @@ def image_data_url(image: dict[str, Any]) -> str:
 if "chats" not in st.session_state:
     st.session_state.chats = load_chats()
 
+if "trashed_chats" not in st.session_state:
+    st.session_state.trashed_chats = load_trashed_chats()
+
 if "notes" not in st.session_state:
     st.session_state.notes = load_notes()
 
@@ -866,8 +993,7 @@ with st.sidebar:
                             key=f"delete_chat_{_cid}",
                             use_container_width=True,
                         ):
-                            st.session_state.chats.pop(_cid, None)
-                            delete_chat(_cid)
+                            move_chat_to_trash(_cid)
                             if not st.session_state.chats:
                                 create_chat()
                             else:
@@ -875,6 +1001,34 @@ with st.sidebar:
                                     iter(st.session_state.chats)
                                 )
                             st.rerun()
+
+    with st.expander("🗑️ 垃圾桶", expanded=False):
+        if not st.session_state.trashed_chats:
+            st.caption("垃圾桶是空的。")
+        else:
+            for _trash_id, _trash_chat in list(
+                st.session_state.trashed_chats.items()
+            ):
+                st.caption(
+                    f"🗑️ {_trash_chat['name']}（{len(_trash_chat['turns'])} 則）"
+                )
+                restore_col, purge_col = st.columns(2)
+                with restore_col:
+                    if st.button(
+                        "復原",
+                        key=f"restore_chat_{_trash_id}",
+                        use_container_width=True,
+                    ):
+                        restore_chat(_trash_id)
+                        st.rerun()
+                with purge_col:
+                    if st.button(
+                        "永久刪除",
+                        key=f"purge_chat_{_trash_id}",
+                        use_container_width=True,
+                    ):
+                        permanently_delete_chat(_trash_id)
+                        st.rerun()
 
     with st.expander("⚙️ Prompt 與上下文", expanded=False):
         if st.session_state.get("template_flash"):
@@ -903,7 +1057,13 @@ with st.sidebar:
                     save_prompt_template(clean_name, new_template_prompt)
                     st.session_state.template_flash = f"已新增模板：{clean_name}"
                     st.rerun()
-        if not chat["turns"]:
+        undo_state = st.session_state.get("undo_truncate")
+        undo_for_chat = bool(
+            undo_state
+            and undo_state.get("chat_id") == cid
+            and undo_state.get("turns")
+        )
+        if not chat["turns"] and not undo_for_chat:
             st.selectbox(
                 "套用模板",
                 list(st.session_state.prompt_templates),
@@ -1095,7 +1255,12 @@ with st.sidebar:
 
 # 刪除請求（由側欄發出）統一在這裡處理
 if truncate_from_idx is not None:
-    delete_turns(chat, truncate_from_idx)
+    snapshots = delete_turns(chat, truncate_from_idx)
+    if snapshots:
+        st.session_state.undo_truncate = {
+            "chat_id": cid,
+            "turns": snapshots,
+        }
     chat.pop("last_usage", None)
     st.rerun()
 
@@ -1120,7 +1285,12 @@ for idx, turn in enumerate(chat["turns"], 1):
             help="刪除此則及之後",
             use_container_width=True,
         ):
-            delete_turns(chat, idx - 1)
+            snapshots = delete_turns(chat, idx - 1)
+            if snapshots:
+                st.session_state.undo_truncate = {
+                    "chat_id": cid,
+                    "turns": snapshots,
+                }
             chat.pop("last_usage", None)
             st.rerun()
     with st.chat_message("user"):
@@ -1188,6 +1358,26 @@ for idx, turn in enumerate(chat["turns"], 1):
                 st.rerun()
 
 persist_turn_edits(chat)
+
+undo_state = st.session_state.get("undo_truncate")
+if undo_state and undo_state.get("chat_id") == cid and undo_state.get("turns"):
+    undo_info_col, undo_action_col = st.columns(
+        [6, 1], vertical_alignment="center"
+    )
+    with undo_info_col:
+        st.info(
+            f"已刪除 {len(undo_state['turns'])} 則問答，"
+            "提交新問題前可復原。"
+        )
+    with undo_action_col:
+        if st.button(
+            "↩️ 復原",
+            key=f"undo_truncate_{cid}",
+            use_container_width=True,
+        ):
+            restore_turns(chat, undo_state["turns"])
+            st.session_state.undo_truncate = None
+            st.rerun()
 
 # ---------------- 圖片附件 ----------------
 pending_images: list[dict[str, Any]] = st.session_state.pending_images
@@ -1419,6 +1609,7 @@ if new_question:
         )
         add_turn(cid, new_turn)
         chat["turns"].append(new_turn)
+        st.session_state.undo_truncate = None
         # 送出後清空待附加圖片，並換一個上傳器 key 讓元件重置。
         st.session_state.pending_images = []
         st.session_state.img_rejected = set()
