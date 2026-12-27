@@ -595,6 +595,8 @@ if "img_ignored" not in st.session_state:
     st.session_state.img_ignored = set()
 if "uploader_seq" not in st.session_state:
     st.session_state.uploader_seq = 0
+if "editing_turns" not in st.session_state:
+    st.session_state.editing_turns = set()
 
 truncate_from_idx: int | None = None
 
@@ -835,7 +837,7 @@ if truncate_from_idx is not None:
     st.rerun()
 
 # ---------------- 主畫面 ----------------
-st.title(f"DeepSeek Prompt Studio — {chat['name']}")
+st.subheader(f"DeepSeek Prompt Studio — {chat['name']}")
 
 if not chat["turns"]:
     st.caption("尚無問答，直接在下方輸入第一個問題即可。")
@@ -844,76 +846,106 @@ for idx, turn in enumerate(chat["turns"], 1):
     tid = turn["id"]
     if idx > 1:
         st.divider()
-    st.caption(f"第 {idx} 則　·　下輪帶入：{turn_flags(turn)}")
-    turn["user"] = st.text_area(
-        "問題",
-        value=turn["user"],
-        key=f"{cid}_{tid}_u_txt",
-        placeholder="問題",
-        height=auto_height(turn["user"]),
-        label_visibility="collapsed",
-    )
-    turn_images = turn.get("images") or []
-    if turn_images:
-        image_cols = st.columns(len(turn_images))
-        for image_col, image in zip(image_cols, turn_images, strict=False):
-            with image_col:
-                st.image(image_data_url(image), width=140)
-    turn["assistant"] = st.text_area(
-        "回答",
-        value=turn["assistant"],
-        key=f"{cid}_{tid}_a_txt",
-        placeholder="回答",
-        height=auto_height(turn["assistant"]),
-        label_visibility="collapsed",
-    )
-    if turn.get("reasoning"):
-        with st.expander(
-            f"🧠 思考過程（{turn.get('reasoning_seconds', 0.0):.1f} 秒）",
-            expanded=False,
+    editing = tid in st.session_state.editing_turns
+    header_col, edit_col = st.columns([12, 1])
+    with header_col:
+        st.caption(f"第 {idx} 則　·　下輪帶入：{turn_flags(turn)}")
+    with edit_col:
+        if st.button(
+            "✏️",
+            key=f"edit_{cid}_{tid}",
+            help="編輯此則問答",
+            use_container_width=True,
+            type="primary" if editing else "secondary",
         ):
-            st.markdown(turn["reasoning"])
-    with st.popover("📝 存為筆記"):
-        with st.form(f"note_form_{cid}_{tid}"):
-            note_title = st.text_input(
-                "標題",
-                key=f"note_title_{cid}_{tid}",
-                placeholder="輸入筆記標題（留空則自動擷取）",
-            )
-            note_tags = st.text_input(
-                "標籤（以逗號分隔）",
-                key=f"note_tags_{cid}_{tid}",
-                placeholder="例如：技術, 資料庫",
-            )
-            note_submitted = st.form_submit_button("儲存筆記")
-        if note_submitted:
-            save_note(
-                title=note_title,
-                content=turn["assistant"],
-                chat_id=cid,
-                turn_id=tid,
-                tags=note_tags,
-            )
-            st.session_state.note_flash = "筆記已儲存。"
+            if editing:
+                st.session_state.editing_turns.discard(tid)
+            else:
+                st.session_state.editing_turns.add(tid)
             st.rerun()
+
+    with st.chat_message("user"):
+        if editing:
+            turn["user"] = st.text_area(
+                "問題",
+                value=turn["user"],
+                key=f"{cid}_{tid}_u_txt",
+                placeholder="問題",
+                height=auto_height(turn["user"]),
+                label_visibility="collapsed",
+            )
+        else:
+            st.markdown(turn["user"] or "（空白問題）")
+        turn_images = turn.get("images") or []
+        if turn_images:
+            image_cols = st.columns(len(turn_images))
+            for image_col, image in zip(image_cols, turn_images, strict=False):
+                with image_col:
+                    st.image(image_data_url(image), width=140)
+
+    assistant_col, note_col = st.columns([12, 1])
+    with assistant_col:
+        with st.chat_message("assistant"):
+            if turn.get("reasoning"):
+                with st.expander(
+                    f"🧠 思考過程（{turn.get('reasoning_seconds', 0.0):.1f} 秒）",
+                    expanded=False,
+                ):
+                    st.markdown(turn["reasoning"])
+            if editing:
+                turn["assistant"] = st.text_area(
+                    "回答",
+                    value=turn["assistant"],
+                    key=f"{cid}_{tid}_a_txt",
+                    placeholder="回答",
+                    height=auto_height(turn["assistant"]),
+                    label_visibility="collapsed",
+                )
+            else:
+                st.markdown(turn["assistant"] or "（空白回答）")
+    with note_col:
+        with st.popover("📝", help="存為筆記"):
+            with st.form(f"note_form_{cid}_{tid}"):
+                note_title = st.text_input(
+                    "標題",
+                    key=f"note_title_{cid}_{tid}",
+                    placeholder="輸入筆記標題（留空則自動擷取）",
+                )
+                note_tags = st.text_input(
+                    "標籤（以逗號分隔）",
+                    key=f"note_tags_{cid}_{tid}",
+                    placeholder="例如：技術, 資料庫",
+                )
+                note_submitted = st.form_submit_button("儲存筆記")
+            if note_submitted:
+                save_note(
+                    title=note_title,
+                    content=turn["assistant"],
+                    chat_id=cid,
+                    turn_id=tid,
+                    tags=note_tags,
+                )
+                st.session_state.note_flash = "筆記已儲存。"
+                st.rerun()
 
 persist_turn_edits(chat)
 
 # ---------------- 圖片附件 ----------------
 pending_images: list[dict[str, Any]] = st.session_state.pending_images
 
-uploaded_images = st.file_uploader(
-    f"附加圖片（最多 {MAX_IMAGES} 張，每張 ≤ 10 MiB）",
-    type=IMAGE_EXTENSIONS,
-    accept_multiple_files=True,
-    disabled=not caps["vision"],
-    key=f"img_uploader_{st.session_state.uploader_seq}",
-    help=(
-        "支援拖拽或選檔；格式 jpg / png / webp / gif。"
-        if caps["vision"]
-        else f"`{selected_model}` 不支援圖片輸入。"
-    ),
-)
+with st.popover("📎", help="附加圖片"):
+    uploaded_images = st.file_uploader(
+        f"附加圖片（最多 {MAX_IMAGES} 張，每張 ≤ 10 MiB）",
+        type=IMAGE_EXTENSIONS,
+        accept_multiple_files=True,
+        disabled=not caps["vision"],
+        key=f"img_uploader_{st.session_state.uploader_seq}",
+        help=(
+            "支援拖拽或選檔；格式 jpg / png / webp / gif。"
+            if caps["vision"]
+            else f"`{selected_model}` 不支援圖片輸入。"
+        ),
+    )
 
 if caps["vision"]:
     uploaded_files = [
