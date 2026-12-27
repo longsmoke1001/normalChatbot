@@ -420,9 +420,12 @@ def save_prompt_template(name: str, system_prompt: str) -> None:
 
 
 def apply_prompt_template(chat_id: str) -> None:
+    chat_obj = st.session_state.chats[chat_id]
+    if chat_obj["turns"]:
+        return
     template_name = st.session_state[f"template_{chat_id}"]
     template = st.session_state.prompt_templates[template_name]
-    st.session_state.chats[chat_id]["system_prompt"] = template
+    chat_obj["system_prompt"] = template
     st.session_state[f"sys_{chat_id}"] = template
 
 
@@ -578,13 +581,41 @@ def markdown_filename(title: str) -> str:
     return f"{stem}.md"
 
 
+def build_user_content(
+    text: str, images: list[dict[str, Any]] | None = None
+) -> str | list[dict[str, Any]]:
+    if not images:
+        return text
+    content: list[dict[str, Any]] = [{"type": "text", "text": text}]
+    for image in images:
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:{image['mime']};base64,{image['b64']}"
+                },
+            }
+        )
+    return content
+
+
 def build_messages(chat_obj, new_question=None, new_images=None):
     messages = [{"role": "system", "content": chat_obj["system_prompt"]}]
     for turn in chat_obj["turns"]:
-        messages.append({"role": "user", "content": turn["user"]})
+        messages.append(
+            {
+                "role": "user",
+                "content": build_user_content(turn["user"], turn.get("images")),
+            }
+        )
         messages.append({"role": "assistant", "content": turn["assistant"]})
     if new_question is not None:
-        messages.append({"role": "user", "content": new_question})
+        messages.append(
+            {
+                "role": "user",
+                "content": build_user_content(new_question, new_images),
+            }
+        )
     return messages
 
 
@@ -810,31 +841,40 @@ with st.sidebar:
         for _cid, _chat in list(st.session_state.chats.items()):
             active = _cid == cid
             label = f"{'🟢' if active else '⚪'} {_chat['name']}（{len(_chat['turns'])} 則）"
-            if st.button(
-                label,
-                key=f"sel_{_cid}",
-                use_container_width=True,
-                type="primary" if active else "secondary",
-            ):
-                st.session_state.current_chat_id = _cid
-                st.rerun()
-
-        with st.expander("🛠️ 重新命名 / 刪除當前對話"):
-            st.text_input(
-                "對話名稱",
-                value=chat["name"],
-                key=f"name_{cid}",
-                on_change=rename_chat,
-                args=(cid,),
-            )
-            if st.button("🗑️ 刪除此對話", use_container_width=True):
-                st.session_state.chats.pop(cid, None)
-                delete_chat(cid)
-                if not st.session_state.chats:
-                    create_chat()
-                else:
-                    st.session_state.current_chat_id = next(iter(st.session_state.chats))
-                st.rerun()
+            chat_col, action_col = st.columns([10, 1])
+            with chat_col:
+                if st.button(
+                    label,
+                    key=f"sel_{_cid}",
+                    use_container_width=True,
+                    type="primary" if active else "secondary",
+                ):
+                    st.session_state.current_chat_id = _cid
+                    st.rerun()
+            if active:
+                with action_col:
+                    with st.popover("🛠️", help="重新命名 / 刪除當前對話"):
+                        st.text_input(
+                            "對話名稱",
+                            value=_chat["name"],
+                            key=f"name_{_cid}",
+                            on_change=rename_chat,
+                            args=(_cid,),
+                        )
+                        if st.button(
+                            "🗑️ 刪除此對話",
+                            key=f"delete_chat_{_cid}",
+                            use_container_width=True,
+                        ):
+                            st.session_state.chats.pop(_cid, None)
+                            delete_chat(_cid)
+                            if not st.session_state.chats:
+                                create_chat()
+                            else:
+                                st.session_state.current_chat_id = next(
+                                    iter(st.session_state.chats)
+                                )
+                            st.rerun()
 
     with st.expander("⚙️ Prompt 與上下文", expanded=False):
         if st.session_state.get("template_flash"):
@@ -863,31 +903,36 @@ with st.sidebar:
                     save_prompt_template(clean_name, new_template_prompt)
                     st.session_state.template_flash = f"已新增模板：{clean_name}"
                     st.rerun()
-        st.selectbox(
-            "套用模板",
-            list(st.session_state.prompt_templates),
-            index=None,
-            placeholder="選擇模板…",
-            key=f"template_{cid}",
-            on_change=apply_prompt_template,
-            args=(cid,),
-        )
-        prompt_key = f"sys_{cid}"
-        if prompt_key not in st.session_state:
-            st.session_state[prompt_key] = chat["system_prompt"]
-        chat["system_prompt"] = st.text_area(
-            "System Prompt（隨時可改）",
-            height=160,
-            key=prompt_key,
-        )
+        if not chat["turns"]:
+            st.selectbox(
+                "套用模板",
+                list(st.session_state.prompt_templates),
+                index=None,
+                placeholder="選擇模板…",
+                key=f"template_{cid}",
+                on_change=apply_prompt_template,
+                args=(cid,),
+            )
+            prompt_key = f"sys_{cid}"
+            if prompt_key not in st.session_state:
+                st.session_state[prompt_key] = chat["system_prompt"]
+            chat["system_prompt"] = st.text_area(
+                "System Prompt（第一則問答前可修改）",
+                height=160,
+                key=prompt_key,
+            )
+        else:
+            st.caption("🔒 System Prompt 已鎖定，避免破壞 prefix cache。")
+            st.text_area(
+                "System Prompt（已鎖定）",
+                value=chat["system_prompt"],
+                height=160,
+                disabled=True,
+                key=f"sys_locked_{cid}",
+            )
         persist_chat_fields(chat)
 
         col1, col2 = st.columns(2)
-
-        if st.button("🧹 清空當前對話紀錄", use_container_width=True):
-            delete_turns(chat, 0)
-            chat.pop("last_usage", None)
-            st.rerun()
 
         # ---------- 每則問答的帶入開關（從正面移過來） ----------
         st.divider()
