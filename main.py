@@ -133,12 +133,14 @@ def build_messages(
     new_question: str | None = None,
     new_images: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
+    # 系統提示建立後不再修改，維持穩定前綴以利 Prompt Cache 命中。
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": chat_obj["system_prompt"]}
     ]
     past_only_questions: list[str] = []
 
     for turn in chat_obj["turns"]:
+        # 舊圖片不進入歷史訊息，只保留文字問答。
         if turn["include_q"] and turn["include_a"]:
             messages.append({"role": "user", "content": turn["user"]})
             messages.append({"role": "assistant", "content": turn["assistant"]})
@@ -146,9 +148,13 @@ def build_messages(
             past_only_questions.append(f"- {turn['user']}")
 
     if past_only_questions:
-        messages[0]["content"] += (
-            "\n\n[先前已提過的問題背景（略過舊回答）]\n"
-            + "\n".join(past_only_questions)
+        messages.insert(
+            1,
+            {
+                "role": "user",
+                "content": "[Earlier questions without answers]\n"
+                + "\n".join(past_only_questions),
+            },
         )
 
     if new_question is not None:
@@ -197,6 +203,15 @@ def delta_text(delta: Any, field: str) -> str:
         extra = getattr(delta, "model_extra", None) or {}
         value = extra.get(field)
     return value or ""
+
+
+def usage_int(usage: Any, field: str) -> int | None:
+    """讀取 usage 欄位（含 DeepSeek 擴展欄位）。"""
+    value = getattr(usage, field, None)
+    if value is None:
+        extra = getattr(usage, "model_extra", None) or {}
+        value = extra.get(field)
+    return value if isinstance(value, int) else None
 
 
 def detect_image_mime(data: bytes) -> str | None:
@@ -301,7 +316,7 @@ if "img_ignored" not in st.session_state:
 if "uploader_seq" not in st.session_state:
     st.session_state.uploader_seq = 0
 
-delete_turn_id = None
+truncate_from_idx: int | None = None
 
 # ---------------- 左側控制欄 ----------------
 with st.sidebar:
@@ -338,7 +353,7 @@ with st.sidebar:
 
     use_thinking = st.toggle(
         "🧠 深度思考",
-        value=True,
+        value=False,
         key="use_thinking",
         disabled=not caps["thinking"],
         help=(
@@ -392,6 +407,10 @@ with st.sidebar:
         height=160,
         key=f"sys_{cid}",
     )
+    st.caption(
+        "⚠️ 修改 System Prompt 或每則問答的帶入開關會改變訊息前綴，"
+        "使 Prompt Cache 失效。"
+    )
 
     col1, col2 = st.columns(2)
     if col1.button("全部只留問題", use_container_width=True):
@@ -432,6 +451,7 @@ with st.sidebar:
 
     if st.button("🧹 清空當前對話紀錄", use_container_width=True):
         chat["turns"].clear()
+        chat.pop("last_usage", None)
         st.rerun()
 
     # ---------- 每則問答的帶入開關（從正面移過來） ----------
@@ -448,7 +468,7 @@ with st.sidebar:
                 preview = preview_lines[0][:28]
                 st.caption(f"第 {idx} 則：{preview}")
 
-                cq, ca, cd = st.columns([1, 1, 0.5])
+                cq, ca = st.columns(2)
                 turn["include_q"] = cq.checkbox(
                     "問題",
                     value=turn["include_q"],
@@ -461,8 +481,13 @@ with st.sidebar:
                     key=f"{cid}_{tid}_a",
                     help="下一輪是否帶入這一則的回答",
                 )
-                if cd.button("🗑️", key=f"{cid}_{tid}_del", help="刪除這一則"):
-                    delete_turn_id = tid
+                if st.button(
+                    "刪除此則及之後",
+                    key=f"{cid}_{tid}_truncate",
+                    use_container_width=True,
+                    help="保留此則之前的問答，刪除此則與之後所有問答",
+                ):
+                    truncate_from_idx = idx - 1
 
     st.divider()
     st.subheader("📊 上下文統計")
@@ -472,10 +497,22 @@ with st.sidebar:
     total_chars = sum(len(m["content"]) for m in preview_msgs)
     st.write(f"帶入舊問題：**{active_q}** 則｜帶入舊答案：**{active_a}** 則")
     st.caption(f"預估送出字元數：約 {total_chars} 字｜模型：`{selected_model}`")
+    last_usage = chat.get("last_usage")
+    if last_usage:
+        hit = last_usage.get("prompt_cache_hit_tokens")
+        miss = last_usage.get("prompt_cache_miss_tokens")
+        total = last_usage.get("total_tokens")
+        st.caption(
+            "上次回應 usage："
+            f"prompt_cache_hit_tokens={hit if hit is not None else '—'}｜"
+            f"prompt_cache_miss_tokens={miss if miss is not None else '—'}｜"
+            f"total_tokens={total if total is not None else '—'}"
+        )
 
 # 刪除請求（由側欄發出）統一在這裡處理
-if delete_turn_id is not None:
-    chat["turns"] = [t for t in chat["turns"] if t["id"] != delete_turn_id]
+if truncate_from_idx is not None:
+    chat["turns"] = chat["turns"][:truncate_from_idx]
+    chat.pop("last_usage", None)
     st.rerun()
 
 # ---------------- 主畫面 ----------------
@@ -619,6 +656,7 @@ if new_question:
     answer_text = ""
     reasoning_seconds = 0.0
     error_message: str | None = None
+    usage_obj: Any = None
 
     with st.chat_message("assistant"):
         # 思考區塊先建立，確保它永遠在正式回答上方。
@@ -638,6 +676,7 @@ if new_question:
             "model": selected_model,
             "messages": messages,
             "stream": True,
+            "stream_options": {"include_usage": True},
             "extra_body": {
                 "thinking": {"type": "enabled" if thinking_enabled else "disabled"}
             },
@@ -648,6 +687,13 @@ if new_question:
         try:
             stream = client.chat.completions.create(**create_kwargs)
             for chunk in stream:
+                chunk_usage = getattr(chunk, "usage", None)
+                if chunk_usage is None:
+                    chunk_usage = (getattr(chunk, "model_extra", None) or {}).get(
+                        "usage"
+                    )
+                if chunk_usage is not None:
+                    usage_obj = chunk_usage
                 if not chunk.choices:
                     continue
                 delta = chunk.choices[0].delta
@@ -687,6 +733,16 @@ if new_question:
             st.error(f"呼叫模型失敗：{error_message}")
 
     if error_message is None:
+        if usage_obj is not None:
+            chat["last_usage"] = {
+                "prompt_cache_hit_tokens": usage_int(
+                    usage_obj, "prompt_cache_hit_tokens"
+                ),
+                "prompt_cache_miss_tokens": usage_int(
+                    usage_obj, "prompt_cache_miss_tokens"
+                ),
+                "total_tokens": usage_int(usage_obj, "total_tokens"),
+            }
         chat["turns"].append(
             make_turn(
                 user=new_question,
