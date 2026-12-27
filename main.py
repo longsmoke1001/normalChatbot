@@ -470,7 +470,7 @@ def build_messages(chat_obj, new_question=None, new_images=None):
         messages.append({"role": "user", "content": turn["user"]})
         messages.append({"role": "assistant", "content": turn["assistant"]})
     if new_question is not None:
-        ...
+        messages.append({"role": "user", "content": new_question})
     return messages
 
 
@@ -655,18 +655,6 @@ with st.sidebar:
         )
         if not caps["vision"]:
             st.caption(f"⚠️ `{selected_model}` 不支援圖片輸入。")
-
-        use_thinking = st.toggle(
-            "🧠 深度思考",
-            value=False,
-            key="use_thinking",
-            disabled=not caps["thinking"],
-            help=(
-                "開啟後會先輸出思考過程，再給正式回答。"
-                if caps["thinking"]
-                else f"`{selected_model}` 不支援思考模式。"
-            ),
-        )
 
     with st.expander("💬 對話列表", expanded=True):
         template_names = list(SYSTEM_PROMPT_TEMPLATES)
@@ -1039,12 +1027,44 @@ if pending_images:
                 st.rerun()
 
 # ---------------- 底部輸入與串流回覆 ----------------
+control_cols = st.columns([1.2, 1, 1], vertical_alignment="bottom")
+with control_cols[0]:
+    use_thinking = st.toggle(
+        "🧠 深度思考",
+        value=False,
+        key="use_thinking",
+        disabled=not caps["thinking"],
+        help=(
+            "開啟後會先輸出思考過程，再給正式回答。"
+            if caps["thinking"]
+            else f"`{selected_model}` 不支援思考模式。"
+        ),
+    )
+with control_cols[1]:
+    detailed_reply = st.toggle(
+        "詳細回答",
+        value=False,
+        key="detailed_reply",
+        help="關閉為簡潔風格，開啟為詳細風格。",
+    )
+with control_cols[2]:
+    include_emoji = st.toggle(
+        "包含 Emoji",
+        value=False,
+        key="include_emoji",
+        help="關閉表示不使用 emoji。",
+    )
+
 new_question = st.chat_input("輸入新問題...")
 
 if new_question:
     images_for_request = pending_images if caps["vision"] else []
+    reply_style = "詳細" if detailed_reply else "簡潔"
+    emoji_text = "使用 emoji" if include_emoji else "不使用 emoji"
+    style_suffix = f"\n\n[回覆風格：{reply_style}；{emoji_text}]"
+    styled_question = new_question + style_suffix
     messages = build_messages(
-        chat, new_question=new_question, new_images=images_for_request
+        chat, new_question=styled_question, new_images=images_for_request
     )
     thinking_enabled = use_thinking and caps["thinking"]
 
