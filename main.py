@@ -172,6 +172,7 @@ class Turn(Base):
         ForeignKey("chats.id", ondelete="CASCADE"), nullable=False, index=True
     )
     user: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    request_user: Mapped[str | None] = mapped_column(Text, nullable=True)
     assistant: Mapped[str] = mapped_column(Text, nullable=False, default="")
     reasoning: Mapped[str] = mapped_column(Text, nullable=False, default="")
     reasoning_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
@@ -227,6 +228,12 @@ def get_engine() -> Engine:
     if "deleted_at" not in chat_columns:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE chats ADD COLUMN deleted_at DATETIME"))
+    turn_columns = {
+        col["name"] for col in sa_inspect(engine).get_columns("turns")
+    }
+    if "request_user" not in turn_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE turns ADD COLUMN request_user TEXT"))
     return engine
 
 
@@ -266,10 +273,12 @@ def make_turn(
     thinking: bool = False,
     model: str | None = None,
     images: list[dict[str, Any]] | None = None,
+    request_user: str | None = None,
 ) -> dict:
     return {
         "id": uuid.uuid4().hex[:8],
         "user": user,
+        "request_user": user if request_user is None else request_user,
         "assistant": assistant,
         "include_q": include_q,
         "include_a": include_a,
@@ -285,6 +294,9 @@ def turn_to_dict(turn: Turn) -> dict:
     return {
         "id": turn.id,
         "user": turn.user,
+        "request_user": (
+            turn.request_user if turn.request_user is not None else turn.user
+        ),
         "assistant": turn.assistant,
         "include_q": True,
         "include_a": True,
@@ -525,6 +537,10 @@ def persist_turn_edits(chat: dict) -> None:
             if db_turn is None:
                 continue
             if db_turn.user != turn["user"] or db_turn.assistant != turn["assistant"]:
+                if db_turn.user != turn["user"]:
+                    # 使用者手改問題後，舊的 request_user 已不對應，改用新文字重播。
+                    turn["request_user"] = turn["user"]
+                    db_turn.request_user = turn["user"]
                 db_turn.user = turn["user"]
                 db_turn.assistant = turn["assistant"]
                 changed = True
@@ -540,6 +556,7 @@ def add_turn(chat_id: str, turn: dict) -> None:
                 id=turn["id"],
                 chat_id=chat_id,
                 user=turn["user"],
+                request_user=turn.get("request_user", turn["user"]),
                 assistant=turn["assistant"],
                 reasoning=turn.get("reasoning", ""),
                 reasoning_seconds=turn.get("reasoning_seconds", 0.0),
@@ -567,6 +584,7 @@ def delete_turns(chat: dict, keep_count: int) -> list[dict]:
                     {
                         "id": turn["id"],
                         "user": turn["user"],
+                        "request_user": turn.get("request_user", turn["user"]),
                         "assistant": turn["assistant"],
                         "reasoning": turn.get("reasoning", ""),
                         "reasoning_seconds": turn.get("reasoning_seconds", 0.0),
@@ -594,6 +612,7 @@ def restore_turns(chat: dict, snapshots: list[dict]) -> None:
                 id=snapshot["id"],
                 chat_id=chat["id"],
                 user=snapshot["user"],
+                request_user=snapshot.get("request_user", snapshot["user"]),
                 assistant=snapshot["assistant"],
                 reasoning=snapshot.get("reasoning", ""),
                 reasoning_seconds=snapshot.get("reasoning_seconds", 0.0),
@@ -609,6 +628,7 @@ def restore_turns(chat: dict, snapshots: list[dict]) -> None:
             {
                 "id": snapshot["id"],
                 "user": snapshot["user"],
+                "request_user": snapshot.get("request_user", snapshot["user"]),
                 "assistant": snapshot["assistant"],
                 "include_q": True,
                 "include_a": True,
@@ -754,7 +774,9 @@ def build_messages(chat_obj, new_question=None, new_images=None):
         messages.append(
             {
                 "role": "user",
-                "content": build_user_content(turn["user"], turn.get("images")),
+                "content": build_user_content(
+                    turn.get("request_user", turn["user"]), turn.get("images")
+                ),
             }
         )
         messages.append({"role": "assistant", "content": turn["assistant"]})
@@ -1236,12 +1258,29 @@ with st.sidebar:
             hit = last_usage.get("prompt_cache_hit_tokens")
             miss = last_usage.get("prompt_cache_miss_tokens")
             total = last_usage.get("total_tokens")
+            prompt_total = (
+                (hit or 0) + (miss or 0)
+                if hit is not None or miss is not None
+                else None
+            )
+            hit_rate = (
+                f"（{(hit or 0) / prompt_total:.0%}）"
+                if prompt_total
+                else ""
+            )
             st.caption(
                 "上次回應 usage："
                 f"prompt_cache_hit_tokens={hit if hit is not None else '—'}｜"
                 f"prompt_cache_miss_tokens={miss if miss is not None else '—'}｜"
                 f"total_tokens={total if total is not None else '—'}"
+                f"｜cache 命中率={hit_rate or '—'}"
             )
+            if hit == 0 and prompt_total is not None and prompt_total < 256:
+                st.caption(
+                    f"ℹ️ 上次 prompt 只有約 {prompt_total} tokens；"
+                    "DeepSeek prefix cache 在短 prompt 通常不會命中，"
+                    "多聊幾輪或使用較長的 system prompt 後再觀察。"
+                )
 
     with st.expander("📚 筆記重溫", expanded=False):
         if st.session_state.get("note_flash"):
@@ -1709,6 +1748,7 @@ if new_question:
             }
         new_turn = make_turn(
             user=new_question,
+            request_user=styled_question,
             assistant=answer_text,
             include_q=chat["default_include_q"],
             include_a=chat["default_include_a"],
