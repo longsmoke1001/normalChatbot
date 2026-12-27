@@ -128,51 +128,13 @@ def rename_chat(chat_id: str) -> None:
     st.session_state.chats[chat_id]["name"] = st.session_state[f"name_{chat_id}"]
 
 
-def build_messages(
-    chat_obj: dict,
-    new_question: str | None = None,
-    new_images: list[dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    # 系統提示建立後不再修改，維持穩定前綴以利 Prompt Cache 命中。
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": chat_obj["system_prompt"]}
-    ]
-    past_only_questions: list[str] = []
-
+def build_messages(chat_obj, new_question=None, new_images=None):
+    messages = [{"role": "system", "content": chat_obj["system_prompt"]}]
     for turn in chat_obj["turns"]:
-        # 舊圖片不進入歷史訊息，只保留文字問答。
-        if turn["include_q"] and turn["include_a"]:
-            messages.append({"role": "user", "content": turn["user"]})
-            messages.append({"role": "assistant", "content": turn["assistant"]})
-        elif turn["include_q"] and not turn["include_a"]:
-            past_only_questions.append(f"- {turn['user']}")
-
-    if past_only_questions:
-        messages.insert(
-            1,
-            {
-                "role": "user",
-                "content": "[Earlier questions without answers]\n"
-                + "\n".join(past_only_questions),
-            },
-        )
-
+        messages.append({"role": "user", "content": turn["user"]})
+        messages.append({"role": "assistant", "content": turn["assistant"]})
     if new_question is not None:
-        if new_images:
-            content: list[dict[str, Any]] = [{"type": "text", "text": new_question}]
-            for image in new_images:
-                content.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": f"data:{image['mime']};base64,{image['b64']}"
-                        },
-                    }
-                )
-            messages.append({"role": "user", "content": content})
-        else:
-            messages.append({"role": "user", "content": new_question})
-
+        ...
     return messages
 
 
@@ -407,47 +369,8 @@ with st.sidebar:
         height=160,
         key=f"sys_{cid}",
     )
-    st.caption(
-        "⚠️ 修改 System Prompt 或每則問答的帶入開關會改變訊息前綴，"
-        "使 Prompt Cache 失效。"
-    )
 
     col1, col2 = st.columns(2)
-    if col1.button("全部只留問題", use_container_width=True):
-        chat["default_include_q"] = True
-        chat["default_include_a"] = False
-        for t in chat["turns"]:
-            t["include_q"] = True
-            t["include_a"] = False
-            st.session_state[f"{cid}_{t['id']}_q"] = True
-            st.session_state[f"{cid}_{t['id']}_a"] = False
-        st.rerun()
-
-    if col2.button("全部恢復問答", use_container_width=True):
-        chat["default_include_q"] = True
-        chat["default_include_a"] = True
-        for t in chat["turns"]:
-            t["include_q"] = True
-            t["include_a"] = True
-            st.session_state[f"{cid}_{t['id']}_q"] = True
-            st.session_state[f"{cid}_{t['id']}_a"] = True
-        st.rerun()
-
-    if st.button("全部不保留", use_container_width=True):
-        chat["default_include_q"] = False
-        chat["default_include_a"] = False
-        for t in chat["turns"]:
-            t["include_q"] = False
-            t["include_a"] = False
-            st.session_state[f"{cid}_{t['id']}_q"] = False
-            st.session_state[f"{cid}_{t['id']}_a"] = False
-        st.rerun()
-
-    st.caption(
-        "之後的新問答預設保留：問題 "
-        f"**{'✅' if chat['default_include_q'] else '❌'}**｜答案 "
-        f"**{'✅' if chat['default_include_a'] else '❌'}**"
-    )
 
     if st.button("🧹 清空當前對話紀錄", use_container_width=True):
         chat["turns"].clear()
@@ -463,27 +386,11 @@ with st.sidebar:
     else:
         with st.expander("展開／收起逐則設定", expanded=True):
             for idx, turn in enumerate(chat["turns"], 1):
-                tid = turn["id"]
-                preview_lines = turn["user"].strip().splitlines() or ["（空白問題）"]
-                preview = preview_lines[0][:28]
+                preview = " ".join(turn["user"].split())[:40] or "（空白問題）"
                 st.caption(f"第 {idx} 則：{preview}")
-
-                cq, ca = st.columns(2)
-                turn["include_q"] = cq.checkbox(
-                    "問題",
-                    value=turn["include_q"],
-                    key=f"{cid}_{tid}_q",
-                    help="下一輪是否帶入這一則的問題",
-                )
-                turn["include_a"] = ca.checkbox(
-                    "答案",
-                    value=turn["include_a"],
-                    key=f"{cid}_{tid}_a",
-                    help="下一輪是否帶入這一則的回答",
-                )
                 if st.button(
                     "刪除此則及之後",
-                    key=f"{cid}_{tid}_truncate",
+                    key=f"{cid}_{turn['id']}_truncate",
                     use_container_width=True,
                     help="保留此則之前的問答，刪除此則與之後所有問答",
                 ):
