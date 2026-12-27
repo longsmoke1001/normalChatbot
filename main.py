@@ -2,16 +2,32 @@ import base64
 import hashlib
 import math
 import os
+import random
 import re
 import time
 import unicodedata
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import streamlit as st
 from dotenv import load_dotenv
 from openai import OpenAI
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    delete,
+    select,
+)
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 load_dotenv()
 
@@ -63,6 +79,82 @@ MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "gif"]
 
+DATABASE_URL = "sqlite:///prompt_studio.db"
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Chat(Base):
+    __tablename__ = "chats"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    system_prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    turns: Mapped[list["Turn"]] = relationship(
+        back_populates="chat",
+        cascade="all, delete-orphan",
+        order_by="Turn.created_at",
+    )
+
+
+class Turn(Base):
+    __tablename__ = "turns"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    chat_id: Mapped[str] = mapped_column(
+        ForeignKey("chats.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    assistant: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    reasoning: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    reasoning_seconds: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    thinking: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    chat: Mapped[Chat] = relationship(back_populates="turns")
+
+
+class Note(Base):
+    __tablename__ = "notes"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    chat_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    turn_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    tags: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    last_reviewed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    review_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+@st.cache_resource(show_spinner=False)
+def get_engine() -> Engine:
+    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    return engine
+
+
+engine = get_engine()
+SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
+
 
 def resolve_default_model() -> str:
     return MODEL if MODEL in MODEL_CAPS else MODEL_OPTIONS[0]
@@ -111,10 +203,53 @@ def make_turn(
     }
 
 
+def turn_to_dict(turn: Turn) -> dict:
+    return {
+        "id": turn.id,
+        "user": turn.user,
+        "assistant": turn.assistant,
+        "include_q": True,
+        "include_a": True,
+        "reasoning": turn.reasoning,
+        "reasoning_seconds": turn.reasoning_seconds,
+        "thinking": turn.thinking,
+        "model": turn.model,
+        "images": [],
+    }
+
+
+def chat_to_dict(chat: Chat) -> dict:
+    return {
+        "id": chat.id,
+        "name": chat.name,
+        "system_prompt": chat.system_prompt,
+        "turns": [turn_to_dict(turn) for turn in chat.turns],
+        "default_include_q": True,
+        "default_include_a": True,
+    }
+
+
+def load_chats() -> dict[str, dict]:
+    with SessionLocal() as session:
+        chats = session.scalars(select(Chat).order_by(Chat.created_at)).all()
+        return {chat.id: chat_to_dict(chat) for chat in chats}
+
+
 def create_chat(name: str | None = None) -> str:
     chat_id = uuid.uuid4().hex[:8]
+    chat_name = name or f"對話 {len(st.session_state.chats) + 1}"
+    with SessionLocal() as session:
+        session.add(
+            Chat(
+                id=chat_id,
+                name=chat_name,
+                system_prompt=DEFAULT_SYSTEM_PROMPT,
+            )
+        )
+        session.commit()
     st.session_state.chats[chat_id] = {
-        "name": name or f"對話 {len(st.session_state.chats) + 1}",
+        "id": chat_id,
+        "name": chat_name,
         "system_prompt": DEFAULT_SYSTEM_PROMPT,
         "turns": [],
         "default_include_q": True,
@@ -125,7 +260,184 @@ def create_chat(name: str | None = None) -> str:
 
 
 def rename_chat(chat_id: str) -> None:
-    st.session_state.chats[chat_id]["name"] = st.session_state[f"name_{chat_id}"]
+    name = st.session_state[f"name_{chat_id}"]
+    st.session_state.chats[chat_id]["name"] = name
+    with SessionLocal() as session:
+        db_chat = session.get(Chat, chat_id)
+        if db_chat is not None:
+            db_chat.name = name
+            session.commit()
+
+
+def delete_chat(chat_id: str) -> None:
+    with SessionLocal() as session:
+        db_chat = session.get(Chat, chat_id)
+        if db_chat is not None:
+            session.delete(db_chat)
+            session.commit()
+
+
+def persist_chat_fields(chat: dict) -> None:
+    with SessionLocal() as session:
+        db_chat = session.get(Chat, chat["id"])
+        if db_chat is not None and (
+            db_chat.name != chat["name"] or db_chat.system_prompt != chat["system_prompt"]
+        ):
+            db_chat.name = chat["name"]
+            db_chat.system_prompt = chat["system_prompt"]
+            session.commit()
+
+
+def persist_turn_edits(chat: dict) -> None:
+    with SessionLocal() as session:
+        changed = False
+        for turn in chat["turns"]:
+            db_turn = session.get(Turn, turn["id"])
+            if db_turn is None:
+                continue
+            if db_turn.user != turn["user"] or db_turn.assistant != turn["assistant"]:
+                db_turn.user = turn["user"]
+                db_turn.assistant = turn["assistant"]
+                changed = True
+        if changed:
+            session.commit()
+
+
+def add_turn(chat_id: str, turn: dict) -> None:
+    # 圖片 base64 不寫入資料庫。
+    with SessionLocal() as session:
+        session.add(
+            Turn(
+                id=turn["id"],
+                chat_id=chat_id,
+                user=turn["user"],
+                assistant=turn["assistant"],
+                reasoning=turn.get("reasoning", ""),
+                reasoning_seconds=turn.get("reasoning_seconds", 0.0),
+                thinking=turn.get("thinking", False),
+                model=turn.get("model"),
+            )
+        )
+        session.commit()
+
+
+def delete_turns(chat: dict, keep_count: int) -> None:
+    removed = chat["turns"][keep_count:]
+    chat["turns"] = chat["turns"][:keep_count]
+    removed_ids = [turn["id"] for turn in removed]
+    if removed_ids:
+        with SessionLocal() as session:
+            session.execute(delete(Turn).where(Turn.id.in_(removed_ids)))
+            session.commit()
+
+
+def note_to_dict(note: Note) -> dict:
+    return {
+        "id": note.id,
+        "title": note.title,
+        "content": note.content,
+        "chat_id": note.chat_id,
+        "turn_id": note.turn_id,
+        "tags": note.tags,
+        "created_at": note.created_at,
+        "last_reviewed_at": note.last_reviewed_at,
+        "review_count": note.review_count,
+    }
+
+
+def load_notes() -> dict[str, dict]:
+    with SessionLocal() as session:
+        notes = session.scalars(select(Note).order_by(Note.created_at.desc())).all()
+        return {note.id: note_to_dict(note) for note in notes}
+
+
+def save_note(
+    title: str,
+    content: str,
+    chat_id: str,
+    turn_id: str,
+    tags: str,
+) -> str:
+    note_id = uuid.uuid4().hex[:12]
+    clean_title = title.strip() or " ".join(content.split())[:40] or "（無標題）"
+    clean_tags = ",".join(
+        tag.strip() for tag in tags.split(",") if tag.strip()
+    )
+    created_at = datetime.now(timezone.utc)
+    with SessionLocal() as session:
+        session.add(
+            Note(
+                id=note_id,
+                title=clean_title,
+                content=content,
+                chat_id=chat_id,
+                turn_id=turn_id,
+                tags=clean_tags,
+                created_at=created_at,
+                last_reviewed_at=None,
+                review_count=0,
+            )
+        )
+        session.commit()
+    st.session_state.notes[note_id] = {
+        "id": note_id,
+        "title": clean_title,
+        "content": content,
+        "chat_id": chat_id,
+        "turn_id": turn_id,
+        "tags": clean_tags,
+        "created_at": created_at,
+        "last_reviewed_at": None,
+        "review_count": 0,
+    }
+    return note_id
+
+
+def review_note(note_id: str) -> None:
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as session:
+        db_note = session.get(Note, note_id)
+        if db_note is None:
+            return
+        db_note.review_count += 1
+        db_note.last_reviewed_at = now
+        session.commit()
+    note = st.session_state.notes.get(note_id)
+    if note is not None:
+        note["review_count"] += 1
+        note["last_reviewed_at"] = now
+
+
+def delete_note(note_id: str) -> None:
+    with SessionLocal() as session:
+        db_note = session.get(Note, note_id)
+        if db_note is not None:
+            session.delete(db_note)
+            session.commit()
+    st.session_state.notes.pop(note_id, None)
+    if st.session_state.get("random_note_id") == note_id:
+        st.session_state.random_note_id = None
+
+
+def format_note_time(value: datetime | None) -> str:
+    if value is None:
+        return "尚未重溫"
+    return value.strftime("%Y-%m-%d %H:%M")
+
+
+def note_to_markdown(note: dict) -> str:
+    lines = [f"# {note['title'] or '（無標題）'}", ""]
+    if note["tags"]:
+        lines.append(f"**標籤：** {note['tags']}")
+    lines.append(f"**重溫次數：** {note['review_count']}")
+    lines.append(f"**上次重溫：** {format_note_time(note['last_reviewed_at'])}")
+    lines.extend(["", note["content"]])
+    return "\n".join(lines)
+
+
+def markdown_filename(title: str) -> str:
+    stem = re.sub(r'[\\/:*?"<>|]+', "_", title.strip()) or "note"
+    return f"{stem}.md"
 
 
 def build_messages(chat_obj, new_question=None, new_images=None):
@@ -255,13 +567,19 @@ def image_data_url(image: dict[str, Any]) -> str:
 
 
 if "chats" not in st.session_state:
-    st.session_state.chats = {}
+    st.session_state.chats = load_chats()
+
+if "notes" not in st.session_state:
+    st.session_state.notes = load_notes()
 
 if (
     "current_chat_id" not in st.session_state
     or st.session_state.current_chat_id not in st.session_state.chats
 ):
-    create_chat()
+    if st.session_state.chats:
+        st.session_state.current_chat_id = next(iter(st.session_state.chats))
+    else:
+        create_chat()
 
 cid = st.session_state.current_chat_id
 chat = st.session_state.chats[cid]
@@ -282,143 +600,237 @@ truncate_from_idx: int | None = None
 
 # ---------------- 左側控制欄 ----------------
 with st.sidebar:
-    st.header("🤖 模型與推理")
-
-    if "model_choice" not in st.session_state:
-        st.session_state.model_choice = resolve_default_model()
-    selected_model = (
-        st.selectbox(
-            "模型",
-            MODEL_OPTIONS,
-            key="model_choice",
-            help="切換後只影響之後的新問答。",
+    with st.expander("🤖 模型與推理", expanded=True):
+        if "model_choice" not in st.session_state:
+            st.session_state.model_choice = resolve_default_model()
+        selected_model = (
+            st.selectbox(
+                "模型",
+                MODEL_OPTIONS,
+                key="model_choice",
+                help="切換後只影響之後的新問答。",
+            )
+            or MODEL_OPTIONS[0]
         )
-        or MODEL_OPTIONS[0]
-    )
-    if MODEL not in MODEL_CAPS:
+        if MODEL not in MODEL_CAPS:
+            st.caption(
+                f"⚠️ 環境變數 DEEPSEEK_MODEL=`{MODEL}` 不在支援清單，"
+                f"已改用 `{MODEL_OPTIONS[0]}`。"
+            )
+
+        caps = MODEL_CAPS[selected_model]
+
         st.caption(
-            f"⚠️ 環境變數 DEEPSEEK_MODEL=`{MODEL}` 不在支援清單，"
-            f"已改用 `{MODEL_OPTIONS[0]}`。"
+            "能力："
+            f"思考 {'✅' if caps['thinking'] else '❌'}｜"
+            f"圖片 {'✅' if caps['vision'] else '❌'}｜"
+            f"聯網 {'✅' if caps['native_search'] else '❌'}｜"
+            f"PDF {'✅' if caps['files_api'] else '❌'}"
+        )
+        if not caps["vision"]:
+            st.caption(f"⚠️ `{selected_model}` 不支援圖片輸入。")
+
+        use_thinking = st.toggle(
+            "🧠 深度思考",
+            value=False,
+            key="use_thinking",
+            disabled=not caps["thinking"],
+            help=(
+                "開啟後會先輸出思考過程，再給正式回答。"
+                if caps["thinking"]
+                else f"`{selected_model}` 不支援思考模式。"
+            ),
         )
 
-    caps = MODEL_CAPS[selected_model]
+    with st.expander("💬 對話列表", expanded=True):
+        if st.button("➕ 新增對話", use_container_width=True, type="primary"):
+            create_chat()
+            st.rerun()
 
-    st.caption(
-        "能力："
-        f"思考 {'✅' if caps['thinking'] else '❌'}｜"
-        f"圖片 {'✅' if caps['vision'] else '❌'}｜"
-        f"聯網 {'✅' if caps['native_search'] else '❌'}｜"
-        f"PDF {'✅' if caps['files_api'] else '❌'}"
-    )
-    if not caps["vision"]:
-        st.caption(f"⚠️ `{selected_model}` 不支援圖片輸入。")
+        for _cid, _chat in list(st.session_state.chats.items()):
+            active = _cid == cid
+            label = f"{'🟢' if active else '⚪'} {_chat['name']}（{len(_chat['turns'])} 則）"
+            if st.button(
+                label,
+                key=f"sel_{_cid}",
+                use_container_width=True,
+                type="primary" if active else "secondary",
+            ):
+                st.session_state.current_chat_id = _cid
+                st.rerun()
 
-    use_thinking = st.toggle(
-        "🧠 深度思考",
-        value=False,
-        key="use_thinking",
-        disabled=not caps["thinking"],
-        help=(
-            "開啟後會先輸出思考過程，再給正式回答。"
-            if caps["thinking"]
-            else f"`{selected_model}` 不支援思考模式。"
-        ),
-    )
+        with st.expander("🛠️ 重新命名 / 刪除當前對話"):
+            st.text_input(
+                "對話名稱",
+                value=chat["name"],
+                key=f"name_{cid}",
+                on_change=rename_chat,
+                args=(cid,),
+            )
+            if st.button("🗑️ 刪除此對話", use_container_width=True):
+                st.session_state.chats.pop(cid, None)
+                delete_chat(cid)
+                if not st.session_state.chats:
+                    create_chat()
+                else:
+                    st.session_state.current_chat_id = next(iter(st.session_state.chats))
+                st.rerun()
 
-    st.divider()
-    st.header("💬 對話列表")
+    with st.expander("⚙️ Prompt 與上下文", expanded=False):
+        chat["system_prompt"] = st.text_area(
+            "System Prompt（隨時可改）",
+            value=chat["system_prompt"],
+            height=160,
+            key=f"sys_{cid}",
+        )
+        persist_chat_fields(chat)
 
-    if st.button("➕ 新增對話", use_container_width=True, type="primary"):
-        create_chat()
-        st.rerun()
+        col1, col2 = st.columns(2)
 
-    for _cid, _chat in list(st.session_state.chats.items()):
-        active = _cid == cid
-        label = f"{'🟢' if active else '⚪'} {_chat['name']}（{len(_chat['turns'])} 則）"
+        if st.button("🧹 清空當前對話紀錄", use_container_width=True):
+            delete_turns(chat, 0)
+            chat.pop("last_usage", None)
+            st.rerun()
+
+        # ---------- 每則問答的帶入開關（從正面移過來） ----------
+        st.divider()
+        st.subheader("🎛️ 每則問答帶入設定")
+
+        if not chat["turns"]:
+            st.caption("目前沒有問答紀錄。")
+        else:
+            with st.expander("展開／收起逐則設定", expanded=True):
+                for idx, turn in enumerate(chat["turns"], 1):
+                    preview = " ".join(turn["user"].split())[:40] or "（空白問題）"
+                    st.caption(f"第 {idx} 則：{preview}")
+                    if st.button(
+                        "刪除此則及之後",
+                        key=f"{cid}_{turn['id']}_truncate",
+                        use_container_width=True,
+                        help="保留此則之前的問答，刪除此則與之後所有問答",
+                    ):
+                        truncate_from_idx = idx - 1
+
+    with st.expander("📊 上下文統計", expanded=False):
+        active_q = sum(1 for t in chat["turns"] if t["include_q"])
+        active_a = sum(1 for t in chat["turns"] if t["include_a"])
+        preview_msgs = build_messages(chat)
+        total_chars = sum(len(m["content"]) for m in preview_msgs)
+        st.write(f"帶入舊問題：**{active_q}** 則｜帶入舊答案：**{active_a}** 則")
+        st.caption(f"預估送出字元數：約 {total_chars} 字｜模型：`{selected_model}`")
+        last_usage = chat.get("last_usage")
+        if last_usage:
+            hit = last_usage.get("prompt_cache_hit_tokens")
+            miss = last_usage.get("prompt_cache_miss_tokens")
+            total = last_usage.get("total_tokens")
+            st.caption(
+                "上次回應 usage："
+                f"prompt_cache_hit_tokens={hit if hit is not None else '—'}｜"
+                f"prompt_cache_miss_tokens={miss if miss is not None else '—'}｜"
+                f"total_tokens={total if total is not None else '—'}"
+            )
+
+    with st.expander("📚 筆記重溫", expanded=False):
+        if st.session_state.get("note_flash"):
+            st.success(st.session_state.pop("note_flash"))
+
+        all_notes = sorted(
+            st.session_state.notes.values(),
+            key=lambda item: item["created_at"],
+            reverse=True,
+        )
+        note_query = st.text_input(
+            "搜尋筆記（標題／內容／標籤）",
+            key="note_search",
+        ).strip().lower()
+        if note_query:
+            visible_notes = [
+                note
+                for note in all_notes
+                if note_query in note["title"].lower()
+                or note_query in note["content"].lower()
+                or note_query in note["tags"].lower()
+            ]
+        else:
+            visible_notes = all_notes
+
         if st.button(
-            label,
-            key=f"sel_{_cid}",
+            "🎲 隨機重溫",
             use_container_width=True,
-            type="primary" if active else "secondary",
+            disabled=not visible_notes,
         ):
-            st.session_state.current_chat_id = _cid
-            st.rerun()
+            st.session_state.random_note_id = random.choice(
+                [note["id"] for note in visible_notes]
+            )
 
-    with st.expander("🛠️ 重新命名 / 刪除當前對話"):
-        st.text_input(
-            "對話名稱",
-            value=chat["name"],
-            key=f"name_{cid}",
-            on_change=rename_chat,
-            args=(cid,),
-        )
-        if st.button("🗑️ 刪除此對話", use_container_width=True):
-            st.session_state.chats.pop(cid, None)
-            if not st.session_state.chats:
-                create_chat()
-            else:
-                st.session_state.current_chat_id = next(iter(st.session_state.chats))
-            st.rerun()
+        random_note_id = st.session_state.get("random_note_id")
+        random_note = st.session_state.notes.get(random_note_id)
+        if random_note is not None:
+            with st.expander(
+                f"🎲 {random_note['title'] or '（無標題）'}",
+                expanded=True,
+            ):
+                if random_note["tags"]:
+                    st.caption(f"🏷️ {random_note['tags']}")
+                st.caption(
+                    f"重溫 {random_note['review_count']} 次｜"
+                    f"上次重溫：{format_note_time(random_note['last_reviewed_at'])}"
+                )
+                st.markdown(random_note["content"])
 
-    st.divider()
-    st.subheader("⚙️ Prompt 與上下文")
+        if not visible_notes:
+            st.caption("沒有符合的筆記。" if all_notes else "尚無筆記。")
 
-    chat["system_prompt"] = st.text_area(
-        "System Prompt（隨時可改）",
-        value=chat["system_prompt"],
-        height=160,
-        key=f"sys_{cid}",
-    )
+        for note in visible_notes:
+            with st.expander(f"📝 {note['title'] or '（無標題）'}", expanded=False):
+                if note["tags"]:
+                    st.caption(f"🏷️ {note['tags']}")
+                st.caption(
+                    f"重溫 {note['review_count']} 次｜"
+                    f"上次重溫：{format_note_time(note['last_reviewed_at'])}"
+                )
+                st.markdown(note["content"])
+                review_col, delete_col = st.columns(2)
+                with review_col:
+                    if st.button(
+                        "已重溫",
+                        key=f"review_note_{note['id']}",
+                        use_container_width=True,
+                    ):
+                        review_note(note["id"])
+                        st.rerun()
+                with delete_col:
+                    if st.button(
+                        "刪除",
+                        key=f"delete_note_{note['id']}",
+                        use_container_width=True,
+                    ):
+                        delete_note(note["id"])
+                        st.rerun()
 
-    col1, col2 = st.columns(2)
-
-    if st.button("🧹 清空當前對話紀錄", use_container_width=True):
-        chat["turns"].clear()
-        chat.pop("last_usage", None)
-        st.rerun()
-
-    # ---------- 每則問答的帶入開關（從正面移過來） ----------
-    st.divider()
-    st.subheader("🎛️ 每則問答帶入設定")
-
-    if not chat["turns"]:
-        st.caption("目前沒有問答紀錄。")
-    else:
-        with st.expander("展開／收起逐則設定", expanded=True):
-            for idx, turn in enumerate(chat["turns"], 1):
-                preview = " ".join(turn["user"].split())[:40] or "（空白問題）"
-                st.caption(f"第 {idx} 則：{preview}")
-                if st.button(
-                    "刪除此則及之後",
-                    key=f"{cid}_{turn['id']}_truncate",
+        if all_notes:
+            export_ids = [note["id"] for note in all_notes]
+            selected_note_id = st.selectbox(
+                "選擇筆記匯出",
+                options=export_ids,
+                format_func=lambda note_id: (
+                    st.session_state.notes[note_id]["title"] or "（無標題）"
+                ),
+            )
+            selected_note = st.session_state.notes.get(selected_note_id)
+            if selected_note is not None:
+                st.download_button(
+                    "⬇️ 匯出 Markdown",
+                    data=note_to_markdown(selected_note),
+                    file_name=markdown_filename(selected_note["title"]),
+                    mime="text/markdown",
                     use_container_width=True,
-                    help="保留此則之前的問答，刪除此則與之後所有問答",
-                ):
-                    truncate_from_idx = idx - 1
-
-    st.divider()
-    st.subheader("📊 上下文統計")
-    active_q = sum(1 for t in chat["turns"] if t["include_q"])
-    active_a = sum(1 for t in chat["turns"] if t["include_a"])
-    preview_msgs = build_messages(chat)
-    total_chars = sum(len(m["content"]) for m in preview_msgs)
-    st.write(f"帶入舊問題：**{active_q}** 則｜帶入舊答案：**{active_a}** 則")
-    st.caption(f"預估送出字元數：約 {total_chars} 字｜模型：`{selected_model}`")
-    last_usage = chat.get("last_usage")
-    if last_usage:
-        hit = last_usage.get("prompt_cache_hit_tokens")
-        miss = last_usage.get("prompt_cache_miss_tokens")
-        total = last_usage.get("total_tokens")
-        st.caption(
-            "上次回應 usage："
-            f"prompt_cache_hit_tokens={hit if hit is not None else '—'}｜"
-            f"prompt_cache_miss_tokens={miss if miss is not None else '—'}｜"
-            f"total_tokens={total if total is not None else '—'}"
-        )
+                    key=f"export_note_{selected_note_id}",
+                )
 
 # 刪除請求（由側欄發出）統一在這裡處理
 if truncate_from_idx is not None:
-    chat["turns"] = chat["turns"][:truncate_from_idx]
+    delete_turns(chat, truncate_from_idx)
     chat.pop("last_usage", None)
     st.rerun()
 
@@ -461,6 +873,31 @@ for idx, turn in enumerate(chat["turns"], 1):
             expanded=False,
         ):
             st.markdown(turn["reasoning"])
+    with st.popover("📝 存為筆記"):
+        with st.form(f"note_form_{cid}_{tid}"):
+            note_title = st.text_input(
+                "標題",
+                key=f"note_title_{cid}_{tid}",
+                placeholder="輸入筆記標題（留空則自動擷取）",
+            )
+            note_tags = st.text_input(
+                "標籤（以逗號分隔）",
+                key=f"note_tags_{cid}_{tid}",
+                placeholder="例如：技術, 資料庫",
+            )
+            note_submitted = st.form_submit_button("儲存筆記")
+        if note_submitted:
+            save_note(
+                title=note_title,
+                content=turn["assistant"],
+                chat_id=cid,
+                turn_id=tid,
+                tags=note_tags,
+            )
+            st.session_state.note_flash = "筆記已儲存。"
+            st.rerun()
+
+persist_turn_edits(chat)
 
 # ---------------- 圖片附件 ----------------
 pending_images: list[dict[str, Any]] = st.session_state.pending_images
@@ -650,19 +1087,19 @@ if new_question:
                 ),
                 "total_tokens": usage_int(usage_obj, "total_tokens"),
             }
-        chat["turns"].append(
-            make_turn(
-                user=new_question,
-                assistant=answer_text,
-                include_q=chat["default_include_q"],
-                include_a=chat["default_include_a"],
-                reasoning=reasoning_text,
-                reasoning_seconds=reasoning_seconds,
-                thinking=thinking_enabled,
-                model=selected_model,
-                images=images_for_request,
-            )
+        new_turn = make_turn(
+            user=new_question,
+            assistant=answer_text,
+            include_q=chat["default_include_q"],
+            include_a=chat["default_include_a"],
+            reasoning=reasoning_text,
+            reasoning_seconds=reasoning_seconds,
+            thinking=thinking_enabled,
+            model=selected_model,
+            images=images_for_request,
         )
+        add_turn(cid, new_turn)
+        chat["turns"].append(new_turn)
         # 送出後清空待附加圖片，並換一個上傳器 key 讓元件重置。
         st.session_state.pending_images = []
         st.session_state.img_rejected = set()
