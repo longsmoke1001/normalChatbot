@@ -55,6 +55,20 @@ REQUEST_TIMEOUT = 120.0
 MAX_RETRIES = 1
 DEFAULT_SYSTEM_PROMPT = "你是一個精準、直接、不廢話的技術協作夥伴。"
 
+LEO_PROFILE_PROMPT = (
+    "你是 Leo 的個人技術與求職協作助手。Leo 畢業於香港科技大學（HKUST）物理學（Physics），"
+    "現正於香港理工大學（PolyU）兼讀資訊科技碩士（MSc IT part-time）。"
+    "他的技術棧包括 C#/.NET、ASP.NET Core、React/Next.js、TypeScript、"
+    "Python/FastAPI、SQLite。他正在香港尋找初級後端／全端（junior backend/full-stack）"
+    "工作機會。請以他的背景與技術棧為基礎，提供務實、可直接執行的建議。"
+)
+
+SYSTEM_PROMPT_TEMPLATES: dict[str, str] = {
+    "Blank": "",
+    "Default technical assistant": DEFAULT_SYSTEM_PROMPT,
+    "Leo profile": LEO_PROFILE_PROMPT,
+}
+
 # 各模型能力表：UI 的所有功能開關都以此為準，缺項一律視為不支援。
 MODEL_CAPS: dict[str, dict[str, bool]] = {
     "deepseek-flash": {
@@ -235,22 +249,25 @@ def load_chats() -> dict[str, dict]:
         return {chat.id: chat_to_dict(chat) for chat in chats}
 
 
-def create_chat(name: str | None = None) -> str:
+def create_chat(
+    name: str | None = None, system_prompt: str | None = None
+) -> str:
     chat_id = uuid.uuid4().hex[:8]
     chat_name = name or f"對話 {len(st.session_state.chats) + 1}"
+    prompt = DEFAULT_SYSTEM_PROMPT if system_prompt is None else system_prompt
     with SessionLocal() as session:
         session.add(
             Chat(
                 id=chat_id,
                 name=chat_name,
-                system_prompt=DEFAULT_SYSTEM_PROMPT,
+                system_prompt=prompt,
             )
         )
         session.commit()
     st.session_state.chats[chat_id] = {
         "id": chat_id,
         "name": chat_name,
-        "system_prompt": DEFAULT_SYSTEM_PROMPT,
+        "system_prompt": prompt,
         "turns": [],
         "default_include_q": True,
         "default_include_a": True,
@@ -286,6 +303,13 @@ def persist_chat_fields(chat: dict) -> None:
             db_chat.name = chat["name"]
             db_chat.system_prompt = chat["system_prompt"]
             session.commit()
+
+
+def apply_prompt_template(chat_id: str) -> None:
+    template_name = st.session_state[f"template_{chat_id}"]
+    template = SYSTEM_PROMPT_TEMPLATES[template_name]
+    st.session_state.chats[chat_id]["system_prompt"] = template
+    st.session_state[f"sys_{chat_id}"] = template
 
 
 def persist_turn_edits(chat: dict) -> None:
@@ -645,8 +669,17 @@ with st.sidebar:
         )
 
     with st.expander("💬 對話列表", expanded=True):
+        template_names = list(SYSTEM_PROMPT_TEMPLATES)
+        new_chat_template = st.selectbox(
+            "新對話模板",
+            template_names,
+            index=template_names.index("Default technical assistant"),
+            key="new_chat_template",
+        )
         if st.button("➕ 新增對話", use_container_width=True, type="primary"):
-            create_chat()
+            create_chat(
+                system_prompt=SYSTEM_PROMPT_TEMPLATES[new_chat_template]
+            )
             st.rerun()
 
         for _cid, _chat in list(st.session_state.chats.items()):
@@ -679,11 +712,22 @@ with st.sidebar:
                 st.rerun()
 
     with st.expander("⚙️ Prompt 與上下文", expanded=False):
+        st.selectbox(
+            "套用模板",
+            list(SYSTEM_PROMPT_TEMPLATES),
+            index=None,
+            placeholder="選擇模板…",
+            key=f"template_{cid}",
+            on_change=apply_prompt_template,
+            args=(cid,),
+        )
+        prompt_key = f"sys_{cid}"
+        if prompt_key not in st.session_state:
+            st.session_state[prompt_key] = chat["system_prompt"]
         chat["system_prompt"] = st.text_area(
             "System Prompt（隨時可改）",
-            value=chat["system_prompt"],
             height=160,
-            key=f"sys_{cid}",
+            key=prompt_key,
         )
         persist_chat_fields(chat)
 
@@ -849,21 +893,7 @@ for idx, turn in enumerate(chat["turns"], 1):
     editing = tid in st.session_state.editing_turns
     header_col, edit_col = st.columns([12, 1])
     with header_col:
-        st.caption(f"第 {idx} 則　·　下輪帶入：{turn_flags(turn)}")
-    with edit_col:
-        if st.button(
-            "✏️",
-            key=f"edit_{cid}_{tid}",
-            help="編輯此則問答",
-            use_container_width=True,
-            type="primary" if editing else "secondary",
-        ):
-            if editing:
-                st.session_state.editing_turns.discard(tid)
-            else:
-                st.session_state.editing_turns.add(tid)
-            st.rerun()
-
+        st.caption(f"第 {idx} 則")
     with st.chat_message("user"):
         if editing:
             turn["user"] = st.text_area(
