@@ -196,6 +196,18 @@ class Note(Base):
     review_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
+class PromptTemplate(Base):
+    __tablename__ = "prompt_templates"
+
+    name: Mapped[str] = mapped_column(String(200), primary_key=True)
+    system_prompt: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
 @st.cache_resource(show_spinner=False)
 def get_engine() -> Engine:
     engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
@@ -379,9 +391,33 @@ def persist_chat_fields(chat: dict) -> None:
             session.commit()
 
 
+def load_prompt_templates() -> dict[str, str]:
+    templates = dict(SYSTEM_PROMPT_TEMPLATES)
+    with SessionLocal() as session:
+        custom_templates = session.scalars(
+            select(PromptTemplate).order_by(PromptTemplate.created_at)
+        ).all()
+        for template in custom_templates:
+            templates[template.name] = template.system_prompt
+    return templates
+
+
+def save_prompt_template(name: str, system_prompt: str) -> None:
+    with SessionLocal() as session:
+        db_template = session.get(PromptTemplate, name)
+        if db_template is None:
+            session.add(
+                PromptTemplate(name=name, system_prompt=system_prompt)
+            )
+        else:
+            db_template.system_prompt = system_prompt
+        session.commit()
+    st.session_state.prompt_templates[name] = system_prompt
+
+
 def apply_prompt_template(chat_id: str) -> None:
     template_name = st.session_state[f"template_{chat_id}"]
-    template = SYSTEM_PROMPT_TEMPLATES[template_name]
+    template = st.session_state.prompt_templates[template_name]
     st.session_state.chats[chat_id]["system_prompt"] = template
     st.session_state[f"sys_{chat_id}"] = template
 
@@ -670,6 +706,9 @@ if "chats" not in st.session_state:
 if "notes" not in st.session_state:
     st.session_state.notes = load_notes()
 
+if "prompt_templates" not in st.session_state:
+    st.session_state.prompt_templates = load_prompt_templates()
+
 if (
     "current_chat_id" not in st.session_state
     or st.session_state.current_chat_id not in st.session_state.chats
@@ -711,21 +750,28 @@ with st.sidebar:
     caps = MODEL_CAPS[selected_model]
 
     with st.expander("💬 對話列表", expanded=True):
-        template_names = list(SYSTEM_PROMPT_TEMPLATES)
+        template_names = list(st.session_state.prompt_templates)
         new_chat_template = st.selectbox(
             "新對話模板",
             template_names,
-            index=template_names.index("Default technical assistant"),
+            index=(
+                template_names.index("Default technical assistant")
+                if "Default technical assistant" in template_names
+                else 0
+            ),
             key="new_chat_template",
         )
         st.caption("模板 System Prompt：")
-        st.code(
-            SYSTEM_PROMPT_TEMPLATES[new_chat_template] or "（空白）",
-            language=None,
+        st.text_area(
+            label="模板內容",
+            value=st.session_state.prompt_templates[new_chat_template] or "（空白）",
+            height=300,          # 高度可自訂
+            disabled=True,       # 只看不編輯（若想能改可設 False）
+            label_visibility="collapsed",  # 隱藏標籤，保留 caption
         )
         if st.button("➕ 新增對話", use_container_width=True, type="primary"):
             create_chat(
-                system_prompt=SYSTEM_PROMPT_TEMPLATES[new_chat_template]
+                system_prompt=st.session_state.prompt_templates[new_chat_template]
             )
             st.rerun()
 
@@ -759,9 +805,35 @@ with st.sidebar:
                 st.rerun()
 
     with st.expander("⚙️ Prompt 與上下文", expanded=False):
+        if st.session_state.get("template_flash"):
+            st.success(st.session_state.pop("template_flash"))
+        with st.popover("➕ 新增模板"):
+            with st.form("add_prompt_template_form"):
+                new_template_name = st.text_input(
+                    "模板名稱",
+                    key="new_template_name",
+                    placeholder="輸入新模板名稱",
+                )
+                new_template_prompt = st.text_area(
+                    "模板 System Prompt",
+                    value=chat["system_prompt"],
+                    height=120,
+                    key="new_template_prompt",
+                )
+                add_template_submitted = st.form_submit_button("儲存模板")
+            if add_template_submitted:
+                clean_name = new_template_name.strip()
+                if not clean_name:
+                    st.error("請輸入模板名稱。")
+                elif clean_name in st.session_state.prompt_templates:
+                    st.error("模板名稱已存在。")
+                else:
+                    save_prompt_template(clean_name, new_template_prompt)
+                    st.session_state.template_flash = f"已新增模板：{clean_name}"
+                    st.rerun()
         st.selectbox(
             "套用模板",
-            list(SYSTEM_PROMPT_TEMPLATES),
+            list(st.session_state.prompt_templates),
             index=None,
             placeholder="選擇模板…",
             key=f"template_{cid}",
@@ -961,7 +1033,17 @@ for idx, turn in enumerate(chat["turns"], 1):
     if idx > 1:
         st.divider()
     editing = tid in st.session_state.editing_turns
-    header_col, edit_col = st.columns([12, 1])
+    _, delete_col = st.columns([12, 1])
+    with delete_col:
+        if st.button(
+            "🗑️",
+            key=f"main_{cid}_{tid}_truncate",
+            help="刪除此則及之後",
+            use_container_width=True,
+        ):
+            delete_turns(chat, idx - 1)
+            chat.pop("last_usage", None)
+            st.rerun()
     with st.chat_message("user"):
         if editing:
             turn["user"] = st.text_area(
