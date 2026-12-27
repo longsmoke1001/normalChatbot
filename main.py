@@ -1024,6 +1024,8 @@ if truncate_from_idx is not None:
 
 # ---------------- 主畫面 ----------------
 st.subheader(f"DeepSeek Prompt Studio — {chat['name']}")
+with st.expander("System Prompt", expanded=False):
+    st.markdown(chat["system_prompt"] or "（空白）")
 
 if not chat["turns"]:
     st.caption("尚無問答，直接在下方輸入第一個問題即可。")
