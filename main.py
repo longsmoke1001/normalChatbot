@@ -1032,6 +1032,27 @@ def image_data_url(image: dict[str, Any]) -> str:
     return f"data:{image['mime']};base64,{image['b64']}"
 
 
+def dismiss_trashed_turn_dialog() -> None:
+    st.session_state.view_trashed_turn_id = None
+
+
+@st.dialog("垃圾桶中的問答", width="large", on_dismiss=dismiss_trashed_turn_dialog)
+def show_trashed_turn_dialog(turn: dict) -> None:
+    st.caption(f"對話：{turn.get('chat_name', '（未知對話）')}")
+    st.subheader("問題")
+    st.markdown(turn["user"] or "（空白問題）")
+    for image in turn.get("images") or []:
+        st.image(image_data_url(image), width=240)
+    if turn.get("reasoning"):
+        with st.expander("思考過程", expanded=False):
+            st.markdown(turn["reasoning"])
+    st.subheader("回答")
+    st.markdown(turn["assistant"] or "（空白回答）")
+    if st.button("關閉", key="close_trashed_turn_dialog", use_container_width=True):
+        st.session_state.view_trashed_turn_id = None
+        st.rerun()
+
+
 if "chats" not in st.session_state:
     st.session_state.chats = load_chats()
 
@@ -1220,9 +1241,13 @@ with st.sidebar:
                 st.caption(f"已刪除問答（{len(trashed_turns)}）")
                 for _turn_id, _turn in list(trashed_turns.items()):
                     preview = " ".join(_turn["user"].split())[:30] or "（空白問題）"
-                    st.caption(
-                        f"{_turn.get('chat_name', '（未知對話）')}｜{preview}"
-                    )
+                    if st.button(
+                        f"{_turn.get('chat_name', '（未知對話）')}｜{preview}",
+                        key=f"view_trash_turn_{_turn_id}",
+                        use_container_width=True,
+                        help="查看這則已刪除的問答",
+                    ):
+                        st.session_state.view_trashed_turn_id = _turn_id
                     restore_col, purge_col = st.columns(2)
                     with restore_col:
                         if _turn["chat_id"] in st.session_state.chats:
@@ -1572,6 +1597,13 @@ if truncate_from_idx is not None:
 
 # ---------------- 主畫面 ----------------
 st.subheader(f"DeepSeek Prompt Studio — {chat['name']}")
+view_trashed_turn_id = st.session_state.get("view_trashed_turn_id")
+if view_trashed_turn_id:
+    viewed_trashed_turn = st.session_state.trashed_turns.get(view_trashed_turn_id)
+    if viewed_trashed_turn is not None:
+        show_trashed_turn_dialog(viewed_trashed_turn)
+    else:
+        st.session_state.view_trashed_turn_id = None
 current_template_name = next(
     (
         template_name
