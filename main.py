@@ -212,6 +212,9 @@ class Turn(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     chat: Mapped[Chat] = relationship(back_populates="turns")
 
 
@@ -263,6 +266,9 @@ def get_engine() -> Engine:
     if "request_user" not in turn_columns:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE turns ADD COLUMN request_user TEXT"))
+    if "deleted_at" not in turn_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE turns ADD COLUMN deleted_at DATETIME"))
     return engine
 
 
@@ -316,6 +322,8 @@ def make_turn(
         "thinking": thinking,
         "model": model,
         "images": images or [],
+        "created_at": datetime.now(timezone.utc),
+        "deleted_at": None,
     }
 
 
@@ -334,6 +342,8 @@ def turn_to_dict(turn: Turn) -> dict:
         "thinking": turn.thinking,
         "model": turn.model,
         "images": [],
+        "created_at": turn.created_at,
+        "deleted_at": turn.deleted_at,
     }
 
 
@@ -342,7 +352,9 @@ def chat_to_dict(chat: Chat) -> dict:
         "id": chat.id,
         "name": chat.name,
         "system_prompt": chat.system_prompt,
-        "turns": [turn_to_dict(turn) for turn in chat.turns],
+        "turns": [
+            turn_to_dict(turn) for turn in chat.turns if turn.deleted_at is None
+        ],
         "default_include_q": True,
         "default_include_a": True,
     }
@@ -370,6 +382,24 @@ def load_trashed_chats() -> dict[str, dict]:
             chat_dict = chat_to_dict(chat)
             chat_dict["deleted_at"] = chat.deleted_at
             trashed[chat.id] = chat_dict
+        return trashed
+
+
+def load_trashed_turns() -> dict[str, dict]:
+    with SessionLocal() as session:
+        turns = session.scalars(
+            select(Turn)
+            .where(Turn.deleted_at.is_not(None))
+            .order_by(Turn.deleted_at.desc())
+        ).all()
+        trashed: dict[str, dict] = {}
+        for turn in turns:
+            turn_dict = turn_to_dict(turn)
+            turn_dict["chat_id"] = turn.chat_id
+            turn_dict["chat_name"] = (
+                turn.chat.name if turn.chat is not None else "（未知對話）"
+            )
+            trashed[turn.id] = turn_dict
         return trashed
 
 
@@ -486,6 +516,11 @@ def permanently_delete_chat(chat_id: str) -> None:
             session.delete(db_chat)
             session.commit()
     st.session_state.trashed_chats.pop(chat_id, None)
+    st.session_state.trashed_turns = {
+        turn_id: turn
+        for turn_id, turn in st.session_state.trashed_turns.items()
+        if turn.get("chat_id") != chat_id
+    }
 
 
 def persist_chat_fields(chat: dict) -> None:
@@ -591,6 +626,7 @@ def add_turn(chat_id: str, turn: dict) -> None:
                 reasoning_seconds=turn.get("reasoning_seconds", 0.0),
                 thinking=turn.get("thinking", False),
                 model=turn.get("model"),
+                created_at=turn.get("created_at") or datetime.now(timezone.utc),
             )
         )
         session.commit()
@@ -602,6 +638,7 @@ def delete_turns(chat: dict, keep_count: int) -> list[dict]:
     removed_ids = [turn["id"] for turn in removed]
     snapshots: list[dict] = []
     if removed_ids:
+        deleted_at = datetime.now(timezone.utc)
         with SessionLocal() as session:
             db_turns = session.scalars(
                 select(Turn).where(Turn.id.in_(removed_ids))
@@ -615,27 +652,43 @@ def delete_turns(chat: dict, keep_count: int) -> list[dict]:
                         "user": turn["user"],
                         "request_user": turn.get("request_user", turn["user"]),
                         "assistant": turn["assistant"],
+                        "include_q": turn.get("include_q", True),
+                        "include_a": turn.get("include_a", True),
                         "reasoning": turn.get("reasoning", ""),
                         "reasoning_seconds": turn.get("reasoning_seconds", 0.0),
                         "thinking": turn.get("thinking", False),
                         "model": turn.get("model"),
                         "images": turn.get("images") or [],
                         "created_at": (
-                            db_turn.created_at if db_turn is not None else None
+                            db_turn.created_at
+                            if db_turn is not None and db_turn.created_at is not None
+                            else turn.get("created_at")
                         ),
+                        "deleted_at": deleted_at,
                     }
                 )
-            session.execute(delete(Turn).where(Turn.id.in_(removed_ids)))
+            for db_turn in db_turns:
+                db_turn.deleted_at = deleted_at
             session.commit()
+        trashed_turns = st.session_state.setdefault("trashed_turns", {})
+        for snapshot in snapshots:
+            trashed_turns[snapshot["id"]] = {
+                **snapshot,
+                "chat_id": chat["id"],
+                "chat_name": chat["name"],
+            }
     return snapshots
 
 
 def restore_turns(chat: dict, snapshots: list[dict]) -> None:
     if not snapshots:
         return
+    restored_ids = {snapshot["id"] for snapshot in snapshots}
     with SessionLocal() as session:
         for snapshot in snapshots:
-            if session.get(Turn, snapshot["id"]) is not None:
+            db_turn = session.get(Turn, snapshot["id"])
+            if db_turn is not None:
+                db_turn.deleted_at = None
                 continue
             db_turn = Turn(
                 id=snapshot["id"],
@@ -652,22 +705,66 @@ def restore_turns(chat: dict, snapshots: list[dict]) -> None:
                 db_turn.created_at = snapshot["created_at"]
             session.add(db_turn)
         session.commit()
+    trashed_turns = st.session_state.get("trashed_turns")
+    if trashed_turns is not None:
+        for turn_id in restored_ids:
+            trashed_turns.pop(turn_id, None)
+    existing_ids = {turn["id"] for turn in chat["turns"]}
     for snapshot in snapshots:
+        if snapshot["id"] in existing_ids:
+            continue
         chat["turns"].append(
             {
                 "id": snapshot["id"],
                 "user": snapshot["user"],
                 "request_user": snapshot.get("request_user", snapshot["user"]),
                 "assistant": snapshot["assistant"],
-                "include_q": True,
-                "include_a": True,
+                "include_q": snapshot.get("include_q", True),
+                "include_a": snapshot.get("include_a", True),
                 "reasoning": snapshot.get("reasoning", ""),
                 "reasoning_seconds": snapshot.get("reasoning_seconds", 0.0),
                 "thinking": snapshot.get("thinking", False),
                 "model": snapshot.get("model"),
                 "images": snapshot.get("images") or [],
+                "created_at": snapshot.get("created_at"),
+                "deleted_at": None,
             }
         )
+    chat["turns"].sort(key=lambda item: str(item.get("created_at") or ""))
+
+
+def restore_trashed_turn(turn_id: str) -> None:
+    snapshot = st.session_state.trashed_turns.get(turn_id)
+    with SessionLocal() as session:
+        db_turn = session.get(Turn, turn_id)
+        if db_turn is None:
+            return
+        db_turn.deleted_at = None
+        session.commit()
+        chat_id = db_turn.chat_id
+        turn_dict = turn_to_dict(db_turn)
+    st.session_state.trashed_turns.pop(turn_id, None)
+    chat_obj = st.session_state.chats.get(chat_id)
+    if chat_obj is None:
+        return
+    restored = dict(snapshot) if snapshot is not None else turn_dict
+    restored.pop("deleted_at", None)
+    restored.pop("chat_name", None)
+    restored.pop("chat_id", None)
+    restored.setdefault("include_q", True)
+    restored.setdefault("include_a", True)
+    if all(turn["id"] != turn_id for turn in chat_obj["turns"]):
+        chat_obj["turns"].append(restored)
+    chat_obj["turns"].sort(key=lambda item: str(item.get("created_at") or ""))
+
+
+def permanently_delete_turn(turn_id: str) -> None:
+    with SessionLocal() as session:
+        db_turn = session.get(Turn, turn_id)
+        if db_turn is not None:
+            session.delete(db_turn)
+            session.commit()
+    st.session_state.trashed_turns.pop(turn_id, None)
 
 
 def note_to_dict(note: Note) -> dict:
@@ -941,6 +1038,9 @@ if "chats" not in st.session_state:
 if "trashed_chats" not in st.session_state:
     st.session_state.trashed_chats = load_trashed_chats()
 
+if "trashed_turns" not in st.session_state:
+    st.session_state.trashed_turns = load_trashed_turns()
+
 if "notes" not in st.session_state:
     st.session_state.notes = load_notes()
 
@@ -1088,32 +1188,61 @@ with st.sidebar:
                             st.rerun()
 
     with st.expander("垃圾桶", expanded=False):
-        if not st.session_state.trashed_chats:
+        trashed_chats = st.session_state.trashed_chats
+        trashed_turns = st.session_state.trashed_turns
+        if not trashed_chats and not trashed_turns:
             st.caption("垃圾桶是空的。")
         else:
-            for _trash_id, _trash_chat in list(
-                st.session_state.trashed_chats.items()
-            ):
-                st.caption(
-                    f"{_trash_chat['name']}（{len(_trash_chat['turns'])} 則）"
-                )
-                restore_col, purge_col = st.columns(2)
-                with restore_col:
-                    if st.button(
-                        "復原",
-                        key=f"restore_chat_{_trash_id}",
-                        use_container_width=True,
-                    ):
-                        restore_chat(_trash_id)
-                        st.rerun()
-                with purge_col:
-                    if st.button(
-                        "永久刪除",
-                        key=f"purge_chat_{_trash_id}",
-                        use_container_width=True,
-                    ):
-                        permanently_delete_chat(_trash_id)
-                        st.rerun()
+            if trashed_chats:
+                st.caption(f"已刪除對話（{len(trashed_chats)}）")
+                for _trash_id, _trash_chat in list(trashed_chats.items()):
+                    st.caption(
+                        f"{_trash_chat['name']}（{len(_trash_chat['turns'])} 則）"
+                    )
+                    restore_col, purge_col = st.columns(2)
+                    with restore_col:
+                        if st.button(
+                            "復原",
+                            key=f"restore_chat_{_trash_id}",
+                            use_container_width=True,
+                        ):
+                            restore_chat(_trash_id)
+                            st.rerun()
+                    with purge_col:
+                        if st.button(
+                            "永久刪除",
+                            key=f"purge_chat_{_trash_id}",
+                            use_container_width=True,
+                        ):
+                            permanently_delete_chat(_trash_id)
+                            st.rerun()
+            if trashed_turns:
+                st.caption(f"已刪除問答（{len(trashed_turns)}）")
+                for _turn_id, _turn in list(trashed_turns.items()):
+                    preview = " ".join(_turn["user"].split())[:30] or "（空白問題）"
+                    st.caption(
+                        f"{_turn.get('chat_name', '（未知對話）')}｜{preview}"
+                    )
+                    restore_col, purge_col = st.columns(2)
+                    with restore_col:
+                        if _turn["chat_id"] in st.session_state.chats:
+                            if st.button(
+                                "復原",
+                                key=f"restore_turn_{_turn_id}",
+                                use_container_width=True,
+                            ):
+                                restore_trashed_turn(_turn_id)
+                                st.rerun()
+                        else:
+                            st.caption("所屬對話在垃圾桶")
+                    with purge_col:
+                        if st.button(
+                            "永久刪除",
+                            key=f"purge_turn_{_turn_id}",
+                            use_container_width=True,
+                        ):
+                            permanently_delete_turn(_turn_id)
+                            st.rerun()
 
     with st.expander("Prompt 與上下文", expanded=False):
         if st.session_state.get("template_flash"):
