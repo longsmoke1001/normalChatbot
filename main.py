@@ -192,7 +192,7 @@ MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "gif"]
 
-DATABASE_URL = f"sqlite:///{(BASE_DIR / 'prompt_studio.db').as_posix()}"
+
 
 
 class Base(DeclarativeBase):
