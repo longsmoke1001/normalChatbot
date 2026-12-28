@@ -181,3 +181,6 @@ cython_debug/
 .cursorindexingignore
 # User uploads
 uploads/
+#other
+prompt_studio.db
+.streamlit/secrets.toml

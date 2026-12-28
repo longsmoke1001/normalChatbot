@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import hmac
 import math
 import os
 import random
@@ -34,6 +35,42 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship,
 load_dotenv()
 
 st.set_page_config(page_title="DeepSeek Prompt Studio", layout="wide")
+
+
+def get_secret(name: str) -> str | None:
+    """優先讀取 st.secrets，找不到時退回環境變數（相容本機 .env）。"""
+    value = None
+    try:
+        if name in st.secrets:
+            value = st.secrets[name]
+    except Exception:
+        value = None
+    if not value:
+        value = os.environ.get(name)
+    if value is None:
+        return None
+    value = str(value).strip()
+    return value or None
+
+
+def check_access_gate() -> None:
+    app_password = get_secret("APP_PASSWORD")
+    if not app_password or st.session_state.get("access_granted") is True:
+        return
+    with st.form("access_gate_form"):
+        entered = st.text_input("存取密碼", type="password")
+        submitted = st.form_submit_button("進入")
+    if submitted:
+        if hmac.compare_digest(
+            entered.encode("utf-8"), app_password.encode("utf-8")
+        ):
+            st.session_state.access_granted = True
+            st.rerun()
+        st.error("密碼錯誤。")
+    st.stop()
+
+
+check_access_gate()
 
 # 讓文字框高度跟著內容自動伸縮（不支援 field-sizing 的瀏覽器由 Python 端估算高度）
 st.markdown(
@@ -148,12 +185,14 @@ MODEL_CAPS: dict[str, dict[str, bool]] = {
 }
 MODEL_OPTIONS = list(MODEL_CAPS)
 
-UPLOAD_DIR = Path("uploads")
+BASE_DIR = Path.cwd()
+UPLOAD_DIR = BASE_DIR / "uploads"
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "gif"]
 
-DATABASE_URL = "sqlite:///prompt_studio.db"
+DATABASE_URL = f"sqlite:///{(BASE_DIR / 'prompt_studio.db').as_posix()}"
 
 
 class Base(DeclarativeBase):
@@ -278,9 +317,11 @@ def get_client(api_key: str) -> OpenAI:
     )
 
 
-api_key = os.environ.get("DEEPSEEK_API_KEY")
+api_key = get_secret("DEEPSEEK_API_KEY")
 if not api_key:
-    st.error("找不到 DEEPSEEK_API_KEY，請確認專案根目錄是否有 .env 檔案且內容正確。")
+    st.error(
+        "找不到 DEEPSEEK_API_KEY，請確認 Streamlit secrets 或專案根目錄的 .env 檔案設定正確。"
+    )
     st.stop()
 
 client = get_client(api_key)
@@ -289,8 +330,6 @@ client = get_client(api_key)
 def make_turn(
     user: str,
     assistant: str,
-    include_q: bool,
-    include_a: bool,
     reasoning: str = "",
     reasoning_seconds: float = 0.0,
     thinking: bool = False,
@@ -303,8 +342,6 @@ def make_turn(
         "user": user,
         "request_user": user if request_user is None else request_user,
         "assistant": assistant,
-        "include_q": include_q,
-        "include_a": include_a,
         "reasoning": reasoning,
         "reasoning_seconds": reasoning_seconds,
         "thinking": thinking,
@@ -323,8 +360,6 @@ def turn_to_dict(turn: Turn) -> dict:
             turn.request_user if turn.request_user is not None else turn.user
         ),
         "assistant": turn.assistant,
-        "include_q": True,
-        "include_a": True,
         "reasoning": turn.reasoning,
         "reasoning_seconds": turn.reasoning_seconds,
         "thinking": turn.thinking,
@@ -343,8 +378,6 @@ def chat_to_dict(chat: Chat) -> dict:
         "turns": [
             turn_to_dict(turn) for turn in chat.turns if turn.deleted_at is None
         ],
-        "default_include_q": True,
-        "default_include_a": True,
     }
 
 
@@ -448,8 +481,6 @@ def create_chat(
         "name": chat_name,
         "system_prompt": prompt,
         "turns": [],
-        "default_include_q": True,
-        "default_include_a": True,
     }
     st.session_state.current_chat_id = chat_id
     return chat_id
@@ -575,7 +606,9 @@ def apply_prompt_template(chat_id: str) -> None:
     chat_obj = st.session_state.chats[chat_id]
     if chat_obj["turns"]:
         return
-    template_name = st.session_state[f"template_{chat_id}"]
+    template_name = st.session_state.get(f"template_{chat_id}")
+    if not template_name:
+        return
     template = st.session_state.prompt_templates[template_name]
     chat_obj["system_prompt"] = template
     st.session_state[f"sys_{chat_id}"] = template
@@ -640,8 +673,6 @@ def delete_turns(chat: dict, keep_count: int) -> list[dict]:
                         "user": turn["user"],
                         "request_user": turn.get("request_user", turn["user"]),
                         "assistant": turn["assistant"],
-                        "include_q": turn.get("include_q", True),
-                        "include_a": turn.get("include_a", True),
                         "reasoning": turn.get("reasoning", ""),
                         "reasoning_seconds": turn.get("reasoning_seconds", 0.0),
                         "thinking": turn.get("thinking", False),
@@ -707,8 +738,6 @@ def restore_turns(chat: dict, snapshots: list[dict]) -> None:
                 "user": snapshot["user"],
                 "request_user": snapshot.get("request_user", snapshot["user"]),
                 "assistant": snapshot["assistant"],
-                "include_q": snapshot.get("include_q", True),
-                "include_a": snapshot.get("include_a", True),
                 "reasoning": snapshot.get("reasoning", ""),
                 "reasoning_seconds": snapshot.get("reasoning_seconds", 0.0),
                 "thinking": snapshot.get("thinking", False),
@@ -757,8 +786,6 @@ def restore_trashed_turn(turn_id: str) -> None:
     restored.pop("deleted_at", None)
     restored.pop("chat_name", None)
     restored.pop("chat_id", None)
-    restored.setdefault("include_q", True)
-    restored.setdefault("include_a", True)
     if all(turn["id"] != turn_id for turn in chat_obj["turns"]):
         chat_obj["turns"].append(restored)
     chat_obj["turns"].sort(key=lambda item: str(item.get("created_at") or ""))
@@ -922,13 +949,6 @@ def build_messages(chat_obj, new_question=None, new_images=None):
             }
         )
     return messages
-
-
-def turn_flags(turn: dict) -> str:
-    return (
-        f"問題 {'是' if turn['include_q'] else '否'}｜"
-        f"答案 {'是' if turn['include_a'] else '否'}"
-    )
 
 
 def display_width(text: str) -> int:
@@ -1104,9 +1124,6 @@ if (
 
 cid = st.session_state.current_chat_id
 chat = st.session_state.chats[cid]
-
-chat.setdefault("default_include_q", True)
-chat.setdefault("default_include_a", True)
 
 auto_name_chats()
 
@@ -1351,7 +1368,7 @@ with st.sidebar:
                         if st.button(
                             "刪除",
                             key=f"delete_template_{template_name}",
-                            help="刪除模板",
+                            help="刪除模板會同時把使用此模板的對話移到垃圾桶",
                             use_container_width=True,
                         ):
                             if used_count > 0:
@@ -1459,11 +1476,9 @@ with st.sidebar:
                         truncate_from_idx = idx - 1
 
     with st.expander("token用量估算", expanded=False):
-        active_q = sum(1 for t in chat["turns"] if t["include_q"])
-        active_a = sum(1 for t in chat["turns"] if t["include_a"])
         preview_msgs = build_messages(chat)
         total_chars = sum(len(m["content"]) for m in preview_msgs)
-        st.write(f"帶入舊問題：**{active_q}** 則｜帶入舊答案：**{active_a}** 則")
+        st.write(f"對話問答總數：**{len(chat['turns'])}** 則")
         st.caption(f"預估送出字元數：約 {total_chars} 字｜模型：`{selected_model}`")
         last_usage = chat.get("last_usage")
         if last_usage:
@@ -1952,8 +1967,6 @@ if new_question:
             user=new_question,
             request_user=styled_question,
             assistant=answer_text,
-            include_q=chat["default_include_q"],
-            include_a=chat["default_include_a"],
             reasoning=reasoning_text,
             reasoning_seconds=reasoning_seconds,
             thinking=thinking_enabled,
