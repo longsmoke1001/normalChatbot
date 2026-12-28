@@ -46,49 +46,17 @@ st.markdown(
             min-height: 4rem;
         }
     }
-    [class*="st-key-img_uploader_"] [data-testid="stFileUploader"] {
-        width: auto;
-    }
-    [class*="st-key-img_uploader_"] [data-testid="stFileUploaderDropzone"] {
-        padding: 0 !important;
-        width: 2.5rem;
-        height: 2.5rem;
-        min-height: 2.5rem;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        border: 1px solid rgba(128, 128, 128, 0.35);
-        border-radius: 0.5rem;
-        background: transparent;
-        overflow: hidden;
-    }
-    [class*="st-key-img_uploader_"] [data-testid="stFileUploaderDropzoneInstructions"] {
-        display: none;
-    }
-    [class*="st-key-img_uploader_"] [data-testid="stFileUploaderDropzone"] button {
-        width: 2.5rem;
-        height: 2.5rem;
-        min-height: 0;
-        padding: 0;
-        border: none;
-        background: transparent;
-        font-size: 0;
-        gap: 0;
-    }
-    [class*="st-key-img_uploader_"] [data-testid="stFileUploaderDropzone"] button span {
-        display: none;
-    }
-    [class*="st-key-img_uploader_"] [data-testid="stFileUploaderDropzone"] button::after {
-        content: "📎";
-        font-size: 1.15rem;
-        line-height: 1;
-    }
     .st-key-new_chat_button button {
         border-style: dashed !important;
         border-color: rgba(128, 128, 128, 0.6) !important;
     }
     [data-testid="stPopoverBody"] [data-testid="InputInstructions"] {
         display: none;
+    }
+    .stButton button,
+    .stDownloadButton button,
+    [data-testid="stPopover"] button {
+        white-space: nowrap;
     }
     </style>
     """,
@@ -797,8 +765,8 @@ def build_messages(chat_obj, new_question=None, new_images=None):
 
 def turn_flags(turn: dict) -> str:
     return (
-        f"問題 {'✅' if turn['include_q'] else '❌'}｜"
-        f"答案 {'✅' if turn['include_a'] else '❌'}"
+        f"問題 {'是' if turn['include_q'] else '否'}｜"
+        f"答案 {'是' if turn['include_a'] else '否'}"
     )
 
 
@@ -954,14 +922,6 @@ chat.setdefault("default_include_a", True)
 
 auto_name_chats()
 
-if "pending_images" not in st.session_state:
-    st.session_state.pending_images = []
-if "img_rejected" not in st.session_state:
-    st.session_state.img_rejected = set()
-if "img_ignored" not in st.session_state:
-    st.session_state.img_ignored = set()
-if "uploader_seq" not in st.session_state:
-    st.session_state.uploader_seq = 0
 if "editing_turns" not in st.session_state:
     st.session_state.editing_turns = set()
 
@@ -977,9 +937,9 @@ with st.sidebar:
         st.session_state.model_choice = selected_model
     caps = MODEL_CAPS[selected_model]
 
-    with st.expander("💬 對話列表", expanded=True):
+    with st.expander("對話列表", expanded=True):
         if st.button(
-            "➕ 新增對話",
+            "新增對話",
             key="new_chat_button",
             use_container_width=True,
             type="secondary",
@@ -1033,8 +993,8 @@ with st.sidebar:
 
         for _cid, _chat in list(st.session_state.chats.items()):
             active = _cid == cid
-            label = f"{'🟢' if active else '⚪'} {_chat['name']}（{len(_chat['turns'])} 則）"
-            chat_col, action_col = st.columns([10, 1])
+            label = f"{'目前：' if active else ''}{_chat['name']}（{len(_chat['turns'])} 則）"
+            chat_col, action_col = st.columns([10, 2])
             with chat_col:
                 if st.button(
                     label,
@@ -1046,7 +1006,7 @@ with st.sidebar:
                     st.rerun()
             if active:
                 with action_col:
-                    with st.popover("🛠️", help="重新命名 / 刪除當前對話"):
+                    with st.popover("管理", help="重新命名 / 刪除當前對話"):
                         st.text_input(
                             "對話名稱",
                             value=_chat["name"],
@@ -1055,7 +1015,7 @@ with st.sidebar:
                             args=(_cid,),
                         )
                         if st.button(
-                            "🗑️ 刪除此對話",
+                            "刪除此對話",
                             key=f"delete_chat_{_cid}",
                             use_container_width=True,
                         ):
@@ -1068,7 +1028,7 @@ with st.sidebar:
                                 )
                             st.rerun()
 
-    with st.expander("🗑️ 垃圾桶", expanded=False):
+    with st.expander("垃圾桶", expanded=False):
         if not st.session_state.trashed_chats:
             st.caption("垃圾桶是空的。")
         else:
@@ -1076,7 +1036,7 @@ with st.sidebar:
                 st.session_state.trashed_chats.items()
             ):
                 st.caption(
-                    f"🗑️ {_trash_chat['name']}（{len(_trash_chat['turns'])} 則）"
+                    f"{_trash_chat['name']}（{len(_trash_chat['turns'])} 則）"
                 )
                 restore_col, purge_col = st.columns(2)
                 with restore_col:
@@ -1096,10 +1056,10 @@ with st.sidebar:
                         permanently_delete_chat(_trash_id)
                         st.rerun()
 
-    with st.expander("⚙️ Prompt 與上下文", expanded=False):
+    with st.expander("Prompt 與上下文", expanded=False):
         if st.session_state.get("template_flash"):
             st.success(st.session_state.pop("template_flash"))
-        with st.popover("➕ 新增模板"):
+        with st.popover("新增模板"):
             with st.form("add_prompt_template_form"):
                 new_template_name = st.text_input(
                     "模板名稱",
@@ -1123,7 +1083,7 @@ with st.sidebar:
                     save_prompt_template(clean_name, new_template_prompt)
                     st.session_state.template_flash = f"已新增模板：{clean_name}"
                     st.rerun()
-        with st.expander("🗂️ 模板管理", expanded=False):
+        with st.expander("模板管理", expanded=False):
             for template_name, template_prompt in list(
                 st.session_state.prompt_templates.items()
             ):
@@ -1132,7 +1092,7 @@ with st.sidebar:
                     for _chat_obj in st.session_state.chats.values()
                     if _chat_obj["system_prompt"] == template_prompt
                 )
-                info_col, delete_col = st.columns([4, 1])
+                info_col, delete_col = st.columns([4, 2])
                 with info_col:
                     with st.popover(
                         f"{template_name}",
@@ -1145,7 +1105,7 @@ with st.sidebar:
                         st.caption("內建")
                     else:
                         if st.button(
-                            "🗑️",
+                            "刪除",
                             key=f"delete_template_{template_name}",
                             help="刪除模板",
                             use_container_width=True,
@@ -1223,7 +1183,7 @@ with st.sidebar:
                 key=prompt_key,
             )
         else:
-            st.caption("🔒 System Prompt 已鎖定，避免破壞 prefix cache。")
+            st.caption("System Prompt 已鎖定，避免破壞 prefix cache。")
             st.text_area(
                 "System Prompt（已鎖定）",
                 value=chat["system_prompt"],
@@ -1237,7 +1197,7 @@ with st.sidebar:
 
         # ---------- 每則問答的帶入開關（從正面移過來） ----------
         st.divider()
-        st.subheader("🎛️ 每則問答帶入設定")
+        st.subheader("每則問答帶入設定")
 
         if not chat["turns"]:
             st.caption("目前沒有問答紀錄。")
@@ -1254,7 +1214,7 @@ with st.sidebar:
                     ):
                         truncate_from_idx = idx - 1
 
-    with st.expander("📊 上下文統計", expanded=False):
+    with st.expander("token用量估算", expanded=False):
         active_q = sum(1 for t in chat["turns"] if t["include_q"])
         active_a = sum(1 for t in chat["turns"] if t["include_a"])
         preview_msgs = build_messages(chat)
@@ -1285,12 +1245,12 @@ with st.sidebar:
             )
             if hit == 0 and prompt_total is not None and prompt_total < 256:
                 st.caption(
-                    f"ℹ️ 上次 prompt 只有約 {prompt_total} tokens；"
+                    f"提示：上次 prompt 只有約 {prompt_total} tokens；"
                     "DeepSeek prefix cache 在短 prompt 通常不會命中，"
                     "多聊幾輪或使用較長的 system prompt 後再觀察。"
                 )
 
-    with st.expander("📚 筆記重溫", expanded=False):
+    with st.expander("筆記重溫", expanded=False):
         if st.session_state.get("note_flash"):
             st.success(st.session_state.pop("note_flash"))
 
@@ -1315,7 +1275,7 @@ with st.sidebar:
             visible_notes = all_notes
 
         if st.button(
-            "🎲 隨機重溫",
+            "隨機重溫",
             use_container_width=True,
             disabled=not visible_notes,
         ):
@@ -1327,11 +1287,11 @@ with st.sidebar:
         random_note = st.session_state.notes.get(random_note_id)
         if random_note is not None:
             with st.expander(
-                f"🎲 {random_note['title'] or '（無標題）'}",
+                f"{random_note['title'] or '（無標題）'}",
                 expanded=True,
             ):
                 if random_note["tags"]:
-                    st.caption(f"🏷️ {random_note['tags']}")
+                    st.caption(f"標籤：{random_note['tags']}")
                 st.caption(
                     f"重溫 {random_note['review_count']} 次｜"
                     f"上次重溫：{format_note_time(random_note['last_reviewed_at'])}"
@@ -1342,9 +1302,9 @@ with st.sidebar:
             st.caption("沒有符合的筆記。" if all_notes else "尚無筆記。")
 
         for note in visible_notes:
-            with st.expander(f"📝 {note['title'] or '（無標題）'}", expanded=False):
+            with st.expander(f"{note['title'] or '（無標題）'}", expanded=False):
                 if note["tags"]:
-                    st.caption(f"🏷️ {note['tags']}")
+                    st.caption(f"標籤：{note['tags']}")
                 st.caption(
                     f"重溫 {note['review_count']} 次｜"
                     f"上次重溫：{format_note_time(note['last_reviewed_at'])}"
@@ -1380,7 +1340,7 @@ with st.sidebar:
             selected_note = st.session_state.notes.get(selected_note_id)
             if selected_note is not None:
                 st.download_button(
-                    "⬇️ 匯出 Markdown",
+                    "匯出 Markdown",
                     data=note_to_markdown(selected_note),
                     file_name=markdown_filename(selected_note["title"]),
                     mime="text/markdown",
@@ -1388,7 +1348,7 @@ with st.sidebar:
                     key=f"export_note_{selected_note_id}",
                 )
 
-    with st.expander("🤖 模型與推理", expanded=True):
+    with st.expander("模型與推理", expanded=True):
         st.selectbox(
             "模型",
             MODEL_OPTIONS,
@@ -1398,18 +1358,18 @@ with st.sidebar:
         )
         if MODEL not in MODEL_CAPS:
             st.caption(
-                f"⚠️ 環境變數 DEEPSEEK_MODEL=`{MODEL}` 不在支援清單，"
+                f"注意：環境變數 DEEPSEEK_MODEL=`{MODEL}` 不在支援清單，"
                 f"已改用 `{MODEL_OPTIONS[0]}`。"
             )
         st.caption(
             "能力："
-            f"思考 {'✅' if caps['thinking'] else '❌'}｜"
-            f"圖片 {'✅' if caps['vision'] else '❌'}｜"
-            f"聯網 {'✅' if caps['native_search'] else '❌'}｜"
-            f"PDF {'✅' if caps['files_api'] else '❌'}"
+            f"思考 {'支援' if caps['thinking'] else '不支援'}｜"
+            f"圖片 {'支援' if caps['vision'] else '不支援'}｜"
+            f"聯網 {'支援' if caps['native_search'] else '不支援'}｜"
+            f"PDF {'支援' if caps['files_api'] else '不支援'}"
         )
         if not caps["vision"]:
-            st.caption(f"⚠️ `{selected_model}` 不支援圖片輸入。")
+            st.caption(f"注意：`{selected_model}` 不支援圖片輸入。")
 
 # 刪除請求（由側欄發出）統一在這裡處理
 if truncate_from_idx is not None:
@@ -1444,10 +1404,10 @@ for idx, turn in enumerate(chat["turns"], 1):
     if idx > 1:
         st.divider()
     editing = tid in st.session_state.editing_turns
-    _, delete_col = st.columns([12, 1])
+    _, delete_col = st.columns([12, 2])
     with delete_col:
         if st.button(
-            "🗑️",
+            "刪除",
             key=f"main_{cid}_{tid}_truncate",
             help="刪除此則及之後",
             use_container_width=True,
@@ -1479,12 +1439,12 @@ for idx, turn in enumerate(chat["turns"], 1):
                 with image_col:
                     st.image(image_data_url(image), width=140)
 
-    assistant_col, note_col = st.columns([12, 1])
+    assistant_col, note_col = st.columns([12, 2])
     with assistant_col:
         with st.chat_message("assistant"):
             if turn.get("reasoning"):
                 with st.expander(
-                    f"🧠 思考過程（{turn.get('reasoning_seconds', 0.0):.1f} 秒）",
+                    f"思考過程（{turn.get('reasoning_seconds', 0.0):.1f} 秒）",
                     expanded=False,
                 ):
                     st.markdown(turn["reasoning"])
@@ -1500,7 +1460,7 @@ for idx, turn in enumerate(chat["turns"], 1):
             else:
                 st.markdown(turn["assistant"] or "（空白回答）")
     with note_col:
-        with st.popover("📝", help="存為筆記"):
+        with st.popover("筆記", help="存為筆記"):
             existing_note_tags = [
                 tag.strip()
                 for _note in st.session_state.notes.values()
@@ -1548,7 +1508,7 @@ persist_turn_edits(chat)
 undo_state = st.session_state.get("undo_truncate")
 if undo_state and undo_state.get("chat_id") == cid and undo_state.get("turns"):
     undo_info_col, undo_action_col = st.columns(
-        [6, 1], vertical_alignment="center"
+        [6, 2], vertical_alignment="center"
     )
     with undo_info_col:
         st.info(
@@ -1557,7 +1517,7 @@ if undo_state and undo_state.get("chat_id") == cid and undo_state.get("turns"):
         )
     with undo_action_col:
         if st.button(
-            "↩️ 復原",
+            "復原",
             key=f"undo_truncate_{cid}",
             use_container_width=True,
         ):
@@ -1565,14 +1525,11 @@ if undo_state and undo_state.get("chat_id") == cid and undo_state.get("turns"):
             st.session_state.undo_truncate = None
             st.rerun()
 
-# ---------------- 圖片附件 ----------------
-pending_images: list[dict[str, Any]] = st.session_state.pending_images
-
 # ---------------- 底部輸入與串流回覆 ----------------
 control_cols = st.columns([1.2, 1, 1], vertical_alignment="bottom")
 with control_cols[0]:
     use_thinking = st.toggle(
-        "🧠 深度思考",
+        "深度思考",
         value=False,
         key="use_thinking",
         disabled=not caps["thinking"],
@@ -1597,81 +1554,40 @@ with control_cols[2]:
         help="關閉表示不使用 emoji。",
     )
 
-image_preview_container = st.container()
-chat_container = st.container()
-
-input_cols = st.columns([1, 30], vertical_alignment="bottom")
-with input_cols[0]:
-    uploaded_images = st.file_uploader(
-        "附加圖片",
-        type=IMAGE_EXTENSIONS,
-        accept_multiple_files=True,
-        disabled=not caps["vision"],
-        key=f"img_uploader_{st.session_state.uploader_seq}",
-        label_visibility="collapsed",
-        help=(
-            "附加圖片（最多 4 張，每張 ≤ 10 MiB）；"
-            "支援 jpg / png / webp / gif。"
-            if caps["vision"]
-            else f"`{selected_model}` 不支援圖片輸入。"
-        ),
-    )
-with input_cols[1]:
-    new_question = st.chat_input("輸入新問題...")
-
-if caps["vision"] and uploaded_images:
-    uploaded_files = [
-        (f.name, f.getvalue()) for f in uploaded_images
-    ]
-    ignored_now = set(st.session_state.img_ignored)
-    rejected_now = set(st.session_state.img_rejected) | ignored_now
-    pending_images, image_errors, rejected_all = add_image_attachments(
-        uploaded_files,
-        pending_images,
-        rejected_now,
-    )
-    st.session_state.pending_images = pending_images
-    st.session_state.img_rejected = rejected_all - ignored_now
-    st.session_state.img_errors = image_errors
-    st.session_state.uploader_seq += 1
-    st.rerun()
-
-with image_preview_container:
+notice_container = st.container()
+with notice_container:
     for message in st.session_state.pop("img_errors", []):
         st.error(message)
-    if pending_images:
-        if not caps["vision"]:
-            st.warning(
-                f"`{selected_model}` 不支援圖片，送出時會忽略這 {len(pending_images)} 張圖。"
-            )
-        else:
-            st.caption("要移除圖片，請按縮圖下方的「✕ 移除」。")
+chat_container = st.container()
 
-        image_cols = st.columns(len(pending_images))
-        for image_col, image in zip(image_cols, pending_images, strict=False):
-            with image_col:
-                st.image(image_data_url(image), width=140)
-                st.caption(image["name"])
-                if st.button(
-                    "✕ 移除",
-                    key=f"rm_img_{image['sha']}",
-                    use_container_width=True,
-                ):
-                    remaining = [
-                        item for item in pending_images if item["sha"] != image["sha"]
-                    ]
-                    st.session_state.pending_images = remaining
-                    st.session_state.img_ignored = set(
-                        st.session_state.img_ignored
-                    ) | {image["sha"]}
-                    if not remaining:
-                        st.session_state.img_rejected = set()
-                        st.session_state.img_ignored = set()
-                        st.session_state.uploader_seq += 1
-                    st.rerun()
+chat_result = st.chat_input(
+    "輸入新問題...",
+    accept_file="multiple" if caps["vision"] else False,
+    file_type=IMAGE_EXTENSIONS,
+    max_upload_size=10,
+)
+new_question = (
+    getattr(chat_result, "text", chat_result)
+    if chat_result is not None
+    else None
+)
+submitted_files = getattr(chat_result, "files", []) if chat_result is not None else []
 
 if new_question:
-    images_for_request = pending_images if caps["vision"] else []
+    images_for_request: list[dict[str, Any]] = []
+    if caps["vision"] and submitted_files:
+        uploaded_files = [(f.name, f.getvalue()) for f in submitted_files]
+        images_for_request, image_errors, _ = add_image_attachments(
+            uploaded_files,
+            [],
+            set(),
+        )
+        if image_errors:
+            st.session_state.img_errors = image_errors
+    elif submitted_files and not caps["vision"]:
+        chat_container.warning(
+            f"`{selected_model}` 不支援圖片，本次已忽略 {len(submitted_files)} 張圖。"
+        )
     reply_style = "詳細" if detailed_reply else "簡潔"
     emoji_text = "使用 emoji" if include_emoji else "不使用 emoji"
     style_suffix = f"\n\n[回覆風格：{reply_style}；{emoji_text}]"
@@ -1680,11 +1596,6 @@ if new_question:
         chat, new_question=styled_question, new_images=images_for_request
     )
     thinking_enabled = use_thinking and caps["thinking"]
-
-    if pending_images and not caps["vision"]:
-        chat_container.warning(
-            f"`{selected_model}` 不支援圖片，本次已忽略 {len(pending_images)} 張圖。"
-        )
 
     with chat_container.chat_message("user"):
         st.write(new_question)
@@ -1703,7 +1614,7 @@ if new_question:
         status = None
         reasoning_ph = None
         if thinking_enabled:
-            status = reasoning_slot.status("🧠 思考中…", expanded=False)
+            status = reasoning_slot.status("思考中…", expanded=False)
             reasoning_ph = status.empty()
         answer_ph = st.empty()
 
@@ -1762,7 +1673,7 @@ if new_question:
                     start_reasoning = first_reasoning_at or started_at
                     reasoning_seconds = max(0.0, end_at - start_reasoning)
                     status.update(
-                        label=f"🧠 已思考（{reasoning_seconds:.1f} 秒）",
+                        label=f"已思考（{reasoning_seconds:.1f} 秒）",
                         state="complete",
                     )
                 else:
@@ -1797,9 +1708,4 @@ if new_question:
         add_turn(cid, new_turn)
         chat["turns"].append(new_turn)
         st.session_state.undo_truncate = None
-        # 送出後清空待附加圖片，並換一個上傳器 key 讓元件重置。
-        st.session_state.pending_images = []
-        st.session_state.img_rejected = set()
-        st.session_state.img_ignored = set()
-        st.session_state.uploader_seq += 1
         st.rerun()
