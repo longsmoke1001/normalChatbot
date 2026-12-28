@@ -1129,9 +1129,12 @@ with st.sidebar:
                 )
                 info_col, delete_col = st.columns([4, 1])
                 with info_col:
-                    st.caption(
-                        f"{template_name}（{used_count} 個對話使用中）"
-                    )
+                    with st.popover(
+                        f"{template_name}",
+                        use_container_width=True,
+                    ):
+                        st.caption(f"模板：{template_name}")
+                        st.text(template_prompt or "（空白）")
                 with delete_col:
                     if template_name in SYSTEM_PROMPT_TEMPLATES:
                         st.caption("內建")
@@ -1416,7 +1419,16 @@ if truncate_from_idx is not None:
 
 # ---------------- 主畫面 ----------------
 st.subheader(f"DeepSeek Prompt Studio — {chat['name']}")
-with st.expander("System Prompt", expanded=False):
+current_template_name = next(
+    (
+        template_name
+        for template_name, template_prompt in st.session_state.prompt_templates.items()
+        if template_prompt == chat["system_prompt"]
+    ),
+    "自訂",
+)
+with st.expander(f"System Prompt — {current_template_name}", expanded=False):
+    st.caption(f"模板：{current_template_name}")
     st.markdown(chat["system_prompt"] or "（空白）")
 
 if not chat["turns"]:
