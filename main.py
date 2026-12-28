@@ -721,6 +721,23 @@ def restore_turns(chat: dict, snapshots: list[dict]) -> None:
     chat["turns"].sort(key=lambda item: str(item.get("created_at") or ""))
 
 
+def drop_turn_from_undo(turn_id: str, chat_id: str | None = None) -> None:
+    undo_state = st.session_state.get("undo_truncate")
+    if not undo_state:
+        return
+    if chat_id is not None and undo_state.get("chat_id") != chat_id:
+        return
+    remaining = [
+        snap
+        for snap in undo_state.get("turns", [])
+        if snap.get("id") != turn_id
+    ]
+    if remaining:
+        undo_state["turns"] = remaining
+    else:
+        st.session_state.undo_truncate = None
+
+
 def restore_trashed_turn(turn_id: str) -> None:
     snapshot = st.session_state.trashed_turns.get(turn_id)
     with SessionLocal() as session:
@@ -732,6 +749,7 @@ def restore_trashed_turn(turn_id: str) -> None:
         chat_id = db_turn.chat_id
         turn_dict = turn_to_dict(db_turn)
     st.session_state.trashed_turns.pop(turn_id, None)
+    drop_turn_from_undo(turn_id, chat_id)
     chat_obj = st.session_state.chats.get(chat_id)
     if chat_obj is None:
         return
@@ -749,10 +767,12 @@ def restore_trashed_turn(turn_id: str) -> None:
 def permanently_delete_turn(turn_id: str) -> None:
     with SessionLocal() as session:
         db_turn = session.get(Turn, turn_id)
+        chat_id = db_turn.chat_id if db_turn is not None else None
         if db_turn is not None:
             session.delete(db_turn)
             session.commit()
     st.session_state.trashed_turns.pop(turn_id, None)
+    drop_turn_from_undo(turn_id, chat_id)
 
 
 def note_to_dict(note: Note) -> dict:
@@ -1021,23 +1041,26 @@ def image_data_url(image: dict[str, Any]) -> str:
 
 
 def dismiss_trashed_turn_dialog() -> None:
-    st.session_state.view_trashed_turn_id = None
+    st.session_state.view_trashed_turn_ids = None
 
 
 @st.dialog("垃圾桶中的問答", width="large", on_dismiss=dismiss_trashed_turn_dialog)
-def show_trashed_turn_dialog(turn: dict) -> None:
-    st.caption(f"對話：{turn.get('chat_name', '（未知對話）')}")
-    st.subheader("問題")
-    st.markdown(turn["user"] or "（空白問題）")
-    for image in turn.get("images") or []:
-        st.image(image_data_url(image), width=240)
-    if turn.get("reasoning"):
-        with st.expander("思考過程", expanded=False):
-            st.markdown(turn["reasoning"])
-    st.subheader("回答")
-    st.markdown(turn["assistant"] or "（空白回答）")
+def show_trashed_turns_dialog(turns: list[dict]) -> None:
+    for idx, turn in enumerate(turns, 1):
+        if idx > 1:
+            st.divider()
+        st.caption(f"對話：{turn.get('chat_name', '（未知對話）')}")
+        st.subheader(f"問題 {idx}" if len(turns) > 1 else "問題")
+        st.markdown(turn["user"] or "（空白問題）")
+        for image in turn.get("images") or []:
+            st.image(image_data_url(image), width=240)
+        if turn.get("reasoning"):
+            with st.expander("思考過程", expanded=False):
+                st.markdown(turn["reasoning"])
+        st.subheader(f"回答 {idx}" if len(turns) > 1 else "回答")
+        st.markdown(turn["assistant"] or "（空白回答）")
     if st.button("關閉", key="close_trashed_turn_dialog", use_container_width=True):
-        st.session_state.view_trashed_turn_id = None
+        st.session_state.view_trashed_turn_ids = None
         st.rerun()
 
 
@@ -1226,35 +1249,55 @@ with st.sidebar:
                             permanently_delete_chat(_trash_id)
                             st.rerun()
             if trashed_turns:
-                st.caption(f"已刪除問答（{len(trashed_turns)}）")
-                for _turn_id, _turn in list(trashed_turns.items()):
-                    preview = " ".join(_turn["user"].split())[:30] or "（空白問題）"
+                turn_groups: dict[tuple[str, str], list[tuple[str, dict]]] = {}
+                for _turn_id, _turn in trashed_turns.items():
+                    group_key = (
+                        _turn.get("chat_id", ""),
+                        str(_turn.get("deleted_at") or _turn_id),
+                    )
+                    turn_groups.setdefault(group_key, []).append(
+                        (_turn_id, _turn)
+                    )
+                st.caption(
+                    f"已刪除問答（{len(turn_groups)} 批，共 {len(trashed_turns)} 則）"
+                )
+                for _items in turn_groups.values():
+                    _group_turn = _items[0][1]
+                    _group_ids = [_turn_id for _turn_id, _turn in _items]
+                    preview = (
+                        " ".join(_group_turn["user"].split())[:30]
+                        or "（空白問題）"
+                    )
+                    _first_id = _group_ids[0]
                     if st.button(
-                        f"{_turn.get('chat_name', '（未知對話）')}｜{preview}",
-                        key=f"view_trash_turn_{_turn_id}",
+                        f"{_group_turn.get('chat_name', '（未知對話）')}"
+                        f"｜{len(_items)} 則｜{preview}",
+                        key=f"view_trash_group_{_first_id}",
                         use_container_width=True,
-                        help="查看這則已刪除的問答",
+                        help="查看這批已刪除的問答",
                     ):
-                        st.session_state.view_trashed_turn_id = _turn_id
+                        st.session_state.view_trashed_turn_ids = _group_ids
                     restore_col, purge_col = st.columns(2)
                     with restore_col:
-                        if _turn["chat_id"] in st.session_state.chats:
+                        if _group_turn["chat_id"] in st.session_state.chats:
                             if st.button(
                                 "復原",
-                                key=f"restore_turn_{_turn_id}",
+                                key=f"restore_turn_group_{_first_id}",
                                 use_container_width=True,
                             ):
-                                restore_trashed_turn(_turn_id)
+                                for _turn_id in _group_ids:
+                                    restore_trashed_turn(_turn_id)
                                 st.rerun()
                         else:
                             st.caption("所屬對話在垃圾桶")
                     with purge_col:
                         if st.button(
                             "永久刪除",
-                            key=f"purge_turn_{_turn_id}",
+                            key=f"purge_turn_group_{_first_id}",
                             use_container_width=True,
                         ):
-                            permanently_delete_turn(_turn_id)
+                            for _turn_id in _group_ids:
+                                permanently_delete_turn(_turn_id)
                             st.rerun()
 
     with st.expander("Prompt 與上下文", expanded=False):
@@ -1585,13 +1628,17 @@ if truncate_from_idx is not None:
 
 # ---------------- 主畫面 ----------------
 st.subheader(f"DeepSeek Prompt Studio — {chat['name']}")
-view_trashed_turn_id = st.session_state.get("view_trashed_turn_id")
-if view_trashed_turn_id:
-    viewed_trashed_turn = st.session_state.trashed_turns.get(view_trashed_turn_id)
-    if viewed_trashed_turn is not None:
-        show_trashed_turn_dialog(viewed_trashed_turn)
+view_trashed_turn_ids = st.session_state.get("view_trashed_turn_ids") or []
+if view_trashed_turn_ids:
+    viewed_trashed_turns = [
+        st.session_state.trashed_turns[turn_id]
+        for turn_id in view_trashed_turn_ids
+        if turn_id in st.session_state.trashed_turns
+    ]
+    if viewed_trashed_turns:
+        show_trashed_turns_dialog(viewed_trashed_turns)
     else:
-        st.session_state.view_trashed_turn_id = None
+        st.session_state.view_trashed_turn_ids = None
 current_template_name = next(
     (
         template_name
