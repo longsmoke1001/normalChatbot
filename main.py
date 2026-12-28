@@ -87,6 +87,9 @@ st.markdown(
         border-style: dashed !important;
         border-color: rgba(128, 128, 128, 0.6) !important;
     }
+    [data-testid="stPopoverBody"] [data-testid="InputInstructions"] {
+        display: none;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -111,6 +114,8 @@ SYSTEM_PROMPT_TEMPLATES: dict[str, str] = {
     "Default technical assistant": DEFAULT_SYSTEM_PROMPT,
     "Leo profile": LEO_PROFILE_PROMPT,
 }
+
+NOTE_TAG_OPTIONS = ["一般", "技術", "工作", "學習", "其他"]
 
 # 各模型能力表：UI 的所有功能開關都以此為準，缺項一律視為不支援。
 MODEL_CAPS: dict[str, dict[str, bool]] = {
@@ -1496,28 +1501,47 @@ for idx, turn in enumerate(chat["turns"], 1):
                 st.markdown(turn["assistant"] or "（空白回答）")
     with note_col:
         with st.popover("📝", help="存為筆記"):
+            existing_note_tags = [
+                tag.strip()
+                for _note in st.session_state.notes.values()
+                for tag in _note.get("tags", "").split(",")
+                if tag.strip()
+            ]
+            note_tag_options = list(
+                dict.fromkeys([*NOTE_TAG_OPTIONS, *existing_note_tags])
+            )
             with st.form(f"note_form_{cid}_{tid}"):
                 note_title = st.text_input(
                     "標題",
                     key=f"note_title_{cid}_{tid}",
                     placeholder="輸入筆記標題（留空則自動擷取）",
                 )
-                note_tags = st.text_input(
-                    "標籤（以逗號分隔）",
-                    key=f"note_tags_{cid}_{tid}",
-                    placeholder="例如：技術, 資料庫",
+                note_tag = st.selectbox(
+                    "標籤",
+                    note_tag_options,
+                    index=0,
+                    key=f"note_tag_{cid}_{tid}",
                 )
-                note_submitted = st.form_submit_button("儲存筆記")
+                note_content = st.text_area(
+                    "筆記內容（可手動修改）",
+                    value=turn["assistant"],
+                    height=200,
+                    key=f"note_content_{cid}_{tid}",
+                )
+                note_submitted = st.form_submit_button("確認儲存")
             if note_submitted:
-                save_note(
-                    title=note_title,
-                    content=turn["assistant"],
-                    chat_id=cid,
-                    turn_id=tid,
-                    tags=note_tags,
-                )
-                st.session_state.note_flash = "筆記已儲存。"
-                st.rerun()
+                if not note_content.strip():
+                    st.error("筆記內容不能空白。")
+                else:
+                    save_note(
+                        title=note_title,
+                        content=note_content,
+                        chat_id=cid,
+                        turn_id=tid,
+                        tags=note_tag,
+                    )
+                    st.session_state.note_flash = "筆記已儲存。"
+                    st.rerun()
 
 persist_turn_edits(chat)
 
