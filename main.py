@@ -123,20 +123,8 @@ MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
 BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 REQUEST_TIMEOUT = 120.0
 MAX_RETRIES = 1
-DEFAULT_SYSTEM_PROMPT = "你是一個精準、直接、不廢話的技術協作夥伴。"
-
-LEO_PROFILE_PROMPT = (
-    "你是 Leo 的個人技術與求職協作助手。Leo 畢業於香港科技大學（HKUST）物理學（Physics），"
-    "現正於香港理工大學（PolyU）兼讀資訊科技碩士（MSc IT part-time）。"
-    "他的技術棧包括 C#/.NET、ASP.NET Core、React/Next.js、TypeScript、"
-    "Python/FastAPI、SQLite。他正在香港尋找初級後端／全端（junior backend/full-stack）"
-    "工作機會。請以他的背景與技術棧為基礎，提供務實、可直接執行的建議。"
-)
-
 SYSTEM_PROMPT_TEMPLATES: dict[str, str] = {
     "Blank": "",
-    "Default technical assistant": DEFAULT_SYSTEM_PROMPT,
-    "Leo profile": LEO_PROFILE_PROMPT,
 }
 
 NOTE_TAG_OPTIONS = ["一般", "技術", "工作", "學習", "其他"]
@@ -445,7 +433,7 @@ def create_chat(
 ) -> str:
     chat_id = uuid.uuid4().hex[:8]
     chat_name = name or f"對話 {len(st.session_state.chats) + 1}"
-    prompt = DEFAULT_SYSTEM_PROMPT if system_prompt is None else system_prompt
+    prompt = "" if system_prompt is None else system_prompt
     with SessionLocal() as session:
         session.add(
             Chat(
@@ -1070,8 +1058,8 @@ if "prompt_templates" not in st.session_state:
 
 if st.session_state.get("new_chat_template") not in st.session_state.prompt_templates:
     st.session_state.new_chat_template = (
-        "Default technical assistant"
-        if "Default technical assistant" in st.session_state.prompt_templates
+        "Blank"
+        if "Blank" in st.session_state.prompt_templates
         else next(iter(st.session_state.prompt_templates))
     )
 for _chat_id in st.session_state.chats:
@@ -1130,8 +1118,8 @@ with st.sidebar:
                 "新對話模板",
                 template_names,
                 index=(
-                    template_names.index("Default technical assistant")
-                    if "Default technical assistant" in template_names
+                    template_names.index("Blank")
+                    if "Blank" in template_names
                     else 0
                 ),
                 key="new_chat_template",
