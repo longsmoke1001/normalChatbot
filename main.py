@@ -46,6 +46,13 @@ st.markdown(
             min-height: 4rem;
         }
     }
+    div[data-testid="stPopover"] button {
+        padding-left: 0.35rem;
+        padding-right: 0.35rem;
+        gap: 0.1rem;
+        font-size: 0.75rem;
+        white-space: nowrap;
+    }
     .st-key-new_chat_button button {
         border-style: dashed !important;
         border-color: rgba(128, 128, 128, 0.6) !important;
@@ -53,13 +60,32 @@ st.markdown(
     [data-testid="stPopoverBody"] [data-testid="InputInstructions"] {
         display: none;
     }
-    .stButton button,
     .stDownloadButton button,
     [data-testid="stPopover"] button {
         white-space: nowrap;
     }
+    [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] > div {
+        min-width: 0;
+    }
+    [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] .stButton button {
+        overflow: hidden;
+    }
+    [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] .stButton button p {
+        display: block;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    header[data-testid="stHeader"],
+    [data-testid="stToolbar"],
+    [data-testid="stDecoration"],
+    [data-testid="stAppDeployButton"],
+    #MainMenu {
+        display: none !important;
+    }
     [data-testid="stMainBlockContainer"] {
-        padding: 1rem 1.5rem 5rem 1.5rem;
+        padding: 0.5rem 1.5rem 5rem 1.5rem;
     }
     [data-testid="stSidebarUserContent"] {
         padding: 0.75rem 0.8rem 1rem 0.8rem;
@@ -1024,7 +1050,10 @@ with st.sidebar:
         for _cid, _chat in list(st.session_state.chats.items()):
             active = _cid == cid
             label = f"{'目前：' if active else ''}{_chat['name']}（{len(_chat['turns'])} 則）"
-            chat_col, action_col = st.columns([10, 2])
+            if active:
+                chat_col, action_col = st.columns([10, 2])
+            else:
+                chat_col, action_col = st.container(), None
             with chat_col:
                 if st.button(
                     label,
@@ -1034,9 +1063,9 @@ with st.sidebar:
                 ):
                     st.session_state.current_chat_id = _cid
                     st.rerun()
-            if active:
+            if action_col is not None:
                 with action_col:
-                    with st.popover("管理", help="重新命名 / 刪除當前對話"):
+                    with st.popover("⚙️", help="重新命名 / 刪除當前對話"):
                         st.text_input(
                             "對話名稱",
                             value=_chat["name"],
