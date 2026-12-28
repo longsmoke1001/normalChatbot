@@ -58,6 +58,36 @@ st.markdown(
     [data-testid="stPopover"] button {
         white-space: nowrap;
     }
+    [data-testid="stMainBlockContainer"] {
+        padding: 1rem 1.5rem 5rem 1.5rem;
+    }
+    [data-testid="stSidebarUserContent"] {
+        padding: 0.75rem 0.8rem 1rem 0.8rem;
+    }
+    [data-testid="stSidebar"] .block-container {
+        padding: 0 !important;
+    }
+    [data-testid="stVerticalBlock"] {
+        gap: 0.5rem;
+    }
+    [data-testid="stHorizontalBlock"] {
+        gap: 0.5rem;
+    }
+    [data-testid="stExpander"] summary {
+        padding: 0.35rem 0.6rem;
+    }
+    [data-testid="stExpanderDetails"] {
+        padding: 0.5rem 0.6rem 0.6rem 0.6rem;
+    }
+    [data-testid="stExpander"] [data-testid="stVerticalBlock"] {
+        gap: 0.35rem;
+    }
+    [data-testid="stChatMessage"] {
+        padding: 0.5rem 0.7rem;
+    }
+    hr {
+        margin: 0.4rem 0 !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
