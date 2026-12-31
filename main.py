@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import html
 import math
 import os
 import random
@@ -8,7 +9,7 @@ import re
 import time
 import unicodedata
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -259,6 +260,13 @@ st.markdown(
     hr {
         margin: 0.4rem 0 !important;
     }
+    .trashed-chat-label {
+        opacity: 0.5;
+        filter: grayscale(1);
+        font-size: 0.875rem;
+        line-height: 1.4;
+        margin: 0.15rem 0 0.25rem 0;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -299,6 +307,7 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp", "gif"]
+CHAT_INACTIVE_DAYS = 7
 
 
 
@@ -320,6 +329,11 @@ class Chat(Base):
     )
     deleted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=True,
     )
     turns: Mapped[list["Turn"]] = relationship(
         back_populates="chat",
@@ -440,6 +454,9 @@ def get_engine() -> Engine:
     if "deleted_at" not in chat_columns:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE chats ADD COLUMN deleted_at DATETIME"))
+    if "last_used_at" not in chat_columns:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE chats ADD COLUMN last_used_at DATETIME"))
     turn_columns = {
         col["name"] for col in sa_inspect(engine).get_columns("turns")
     }
@@ -472,6 +489,15 @@ def get_engine() -> Engine:
             text(
                 "UPDATE turns SET context_at = created_at "
                 "WHERE deleted_at IS NULL AND context_at IS NULL"
+            )
+        )
+    # 舊對話沒有最後使用時間時，以建立時間或最後一則問答時間補齊。
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE chats SET last_used_at = COALESCE("
+                "(SELECT MAX(created_at) FROM turns WHERE turns.chat_id = chats.id), "
+                "created_at) WHERE last_used_at IS NULL"
             )
         )
     return engine
@@ -555,14 +581,34 @@ def turn_to_dict(turn: Turn) -> dict:
     }
 
 
+def as_utc(value: datetime | None) -> datetime | None:
+    """把 SQLite 讀回的無時區時間視為 UTC，統一成可比較的時區時間。"""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def chat_to_dict(chat: Chat) -> dict:
     turns = [turn_to_dict(turn) for turn in chat.turns]
     turns.sort(key=lambda turn: (str(turn.get("created_at") or ""), turn["id"]))
+    last_used_at = as_utc(chat.last_used_at)
+    if last_used_at is None:
+        candidates = [
+            as_utc(turn.created_at) for turn in chat.turns if turn.created_at
+        ]
+        created_at = as_utc(chat.created_at)
+        if created_at is not None:
+            candidates.append(created_at)
+        last_used_at = max(candidates) if candidates else None
     return {
         "id": chat.id,
         "name": chat.name,
         "system_prompt": chat.system_prompt,
         "turns": turns,
+        "created_at": chat.created_at,
+        "last_used_at": last_used_at,
     }
 
 
@@ -589,6 +635,54 @@ def load_trashed_chats() -> dict[str, dict]:
             chat_dict["deleted_at"] = chat.deleted_at
             trashed[chat.id] = chat_dict
         return trashed
+
+
+def mark_chat_used(chat_id: str, when: datetime | None = None) -> None:
+    """記錄對話最後使用時間，用來判斷是否閒置超過 7 天。"""
+    used_at = as_utc(when) or datetime.now(timezone.utc)
+    chats_state = st.session_state.get("chats")
+    if isinstance(chats_state, dict):
+        chat_obj = chats_state.get(chat_id)
+        if chat_obj is not None:
+            chat_obj["last_used_at"] = used_at
+    with SessionLocal() as session:
+        db_chat = session.get(Chat, chat_id)
+        if db_chat is not None and db_chat.deleted_at is None:
+            db_chat.last_used_at = used_at
+            session.commit()
+
+
+def auto_trash_inactive_chats(days: int = CHAT_INACTIVE_DAYS) -> list[str]:
+    """把超過指定天數未使用的對話自動移入垃圾桶。"""
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+    trashed_ids: list[str] = []
+    with SessionLocal() as session:
+        chats = session.scalars(
+            select(Chat).where(Chat.deleted_at.is_(None))
+        ).all()
+        for db_chat in chats:
+            last_used = as_utc(db_chat.last_used_at) or as_utc(db_chat.created_at)
+            if last_used is None or last_used >= cutoff:
+                continue
+            db_chat.deleted_at = now
+            if db_chat.last_used_at is None:
+                db_chat.last_used_at = last_used
+            trashed_ids.append(db_chat.id)
+        if trashed_ids:
+            session.commit()
+    if not trashed_ids:
+        return trashed_ids
+    chats_state = st.session_state.get("chats")
+    trashed_state = st.session_state.get("trashed_chats")
+    if isinstance(chats_state, dict):
+        for chat_id in trashed_ids:
+            chat_obj = chats_state.pop(chat_id, None)
+            if chat_obj is not None:
+                chat_obj["deleted_at"] = now
+                if isinstance(trashed_state, dict):
+                    trashed_state[chat_id] = chat_obj
+    return trashed_ids
 
 
 def context_turns(chat_obj: dict) -> list[dict]:
@@ -850,12 +944,14 @@ def create_chat(
     chat_id = uuid.uuid4().hex[:8]
     chat_name = name or f"對話 {len(st.session_state.chats) + 1}"
     prompt = "" if system_prompt is None else system_prompt
+    now = datetime.now(timezone.utc)
     with SessionLocal() as session:
         session.add(
             Chat(
                 id=chat_id,
                 name=chat_name,
                 system_prompt=prompt,
+                last_used_at=now,
             )
         )
         session.commit()
@@ -864,6 +960,8 @@ def create_chat(
         "name": chat_name,
         "system_prompt": prompt,
         "turns": [],
+        "created_at": now,
+        "last_used_at": now,
     }
     st.session_state.current_chat_id = chat_id
     return chat_id
@@ -876,7 +974,9 @@ def rename_chat(chat_id: str) -> None:
         db_chat = session.get(Chat, chat_id)
         if db_chat is not None:
             db_chat.name = name
+            db_chat.last_used_at = datetime.now(timezone.utc)
             session.commit()
+    st.session_state.chats[chat_id]["last_used_at"] = datetime.now(timezone.utc)
 
 
 def delete_chat(chat_id: str) -> None:
@@ -904,6 +1004,7 @@ def restore_chat(chat_id: str) -> None:
         if db_chat is None:
             return
         db_chat.deleted_at = None
+        db_chat.last_used_at = datetime.now(timezone.utc)
         session.commit()
         restored = chat_to_dict(db_chat)
     st.session_state.trashed_chats.pop(chat_id, None)
@@ -1016,6 +1117,8 @@ def persist_turn_edits(chat: dict) -> None:
 
 def add_turn(chat_id: str, turn: dict) -> None:
     # 圖片 base64 不寫入資料庫。
+    now = datetime.now(timezone.utc)
+    used_at = turn.get("created_at") or now
     with SessionLocal() as session:
         session.add(
             Turn(
@@ -1028,17 +1131,22 @@ def add_turn(chat_id: str, turn: dict) -> None:
                 reasoning_seconds=turn.get("reasoning_seconds", 0.0),
                 thinking=turn.get("thinking", False),
                 model=turn.get("model"),
-                created_at=turn.get("created_at") or datetime.now(timezone.utc),
+                created_at=used_at,
                 context_at=(
                     turn.get("context_at")
-                    or turn.get("created_at")
-                    or datetime.now(timezone.utc)
+                    or used_at
                 ),
                 recalled_at=turn.get("recalled_at"),
                 compacted_by_summary_id=turn.get("compacted_by_summary_id"),
             )
         )
+        db_chat = session.get(Chat, chat_id)
+        if db_chat is not None:
+            db_chat.last_used_at = used_at
         session.commit()
+    chat_obj = st.session_state.get("chats", {}).get(chat_id)
+    if chat_obj is not None:
+        chat_obj["last_used_at"] = used_at
 
 
 def _turn_snapshot(turn: dict) -> dict:
@@ -1629,6 +1737,8 @@ if "chats" not in st.session_state:
 if "trashed_chats" not in st.session_state:
     st.session_state.trashed_chats = load_trashed_chats()
 
+auto_trash_inactive_chats()
+
 if "notes" not in st.session_state:
     st.session_state.notes = load_notes()
 
@@ -1661,6 +1771,7 @@ if (
 cid = st.session_state.current_chat_id
 chat = st.session_state.chats[cid]
 
+mark_chat_used(cid)
 auto_name_chats()
 
 if "editing_turns" not in st.session_state:
@@ -1786,8 +1897,11 @@ with st.sidebar:
             if trashed_chats:
                 st.caption(f"已刪除對話（{len(trashed_chats)}）")
                 for _trash_id, _trash_chat in list(trashed_chats.items()):
-                    st.caption(
-                        f"{_trash_chat['name']}（{len(_trash_chat['turns'])} 則）"
+                    st.markdown(
+                        '<div class="trashed-chat-label">'
+                        f"{html.escape(_trash_chat['name'])}"
+                        f"（{len(_trash_chat['turns'])} 則）</div>",
+                        unsafe_allow_html=True,
                     )
                     restore_col, purge_col = st.columns(2)
                     with restore_col:
