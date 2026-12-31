@@ -38,9 +38,7 @@ load_dotenv()
 
 st.set_page_config(page_title="DeepSeek Prompt Studio", layout="wide")
 
-db_url = get_secret("DATABASE_URL")
-if db_url:
-    print("URL tail:", db_url[-80:])
+
 def get_secret(name: str) -> str | None:
     """優先讀取 st.secrets，找不到時退回環境變數（相容本機 .env）。"""
     value = None
@@ -55,7 +53,9 @@ def get_secret(name: str) -> str | None:
         return None
     value = str(value).strip()
     return value or None
-
+db_url = get_secret("DATABASE_URL")
+if db_url:
+    print("URL tail:", db_url[-80:])
 DATABASE_URL = get_secret("DATABASE_URL") or f"sqlite:///{Path.cwd() / 'prompt_studio.db'}"
 def check_access_gate() -> None:
     app_password = get_secret("APP_PASSWORD")
@@ -1526,143 +1526,19 @@ def format_note_time(value: datetime | None) -> str:
     return value.strftime("%Y-%m-%d %H:%M")
 
 
-def render_notes_view() -> None:
-    if st.session_state.get("note_flash"):
-        st.success(st.session_state.pop("note_flash"))
+def note_to_markdown(note: dict) -> str:
+    lines = [f"# {note['title'] or '（無標題）'}", ""]
+    if note["tags"]:
+        lines.append(f"**標籤：** {note['tags']}")
+    lines.append(f"**重溫次數：** {note['review_count']}")
+    lines.append(f"**上次重溫：** {format_note_time(note['last_reviewed_at'])}")
+    lines.extend(["", note["content"]])
+    return "\n".join(lines)
 
-    all_notes = sorted(
-        st.session_state.notes.values(),
-        key=lambda item: item["created_at"],
-        reverse=True,
-    )
-    note_query = st.text_input(
-        "搜尋筆記（標題／內容／標籤）",
-        key="note_search",
-    ).strip().lower()
-    if note_query:
-        visible_notes = [
-            note
-            for note in all_notes
-            if note_query in note["title"].lower()
-            or note_query in note["content"].lower()
-            or note_query in note["tags"].lower()
-        ]
-    else:
-        visible_notes = all_notes
 
-    if st.button(
-        "隨機重溫",
-        use_container_width=True,
-        disabled=not visible_notes,
-        key="random_note_button",
-    ):
-        st.session_state.random_note_id = random.choice(
-            [note["id"] for note in visible_notes]
-        )
-
-    random_note_id = st.session_state.get("random_note_id")
-    random_note = st.session_state.notes.get(random_note_id)
-    if random_note is not None:
-        with st.expander(
-            f"{random_note['title'] or '（無標題）'}",
-            expanded=True,
-        ):
-            if random_note["tags"]:
-                st.caption(f"標籤：{random_note['tags']}")
-            st.caption(
-                f"重溫 {random_note['review_count']} 次｜"
-                f"上次重溫：{format_note_time(random_note['last_reviewed_at'])}"
-            )
-            st.markdown(random_note["content"])
-
-    if not visible_notes:
-        st.caption("沒有符合的筆記。" if all_notes else "尚無筆記。")
-
-    for note in visible_notes:
-        editing = st.session_state.get("editing_note_id") == note["id"]
-        note_label = f"{note['title'] or '（無標題）'}"
-        if editing:
-            note_label = f"✏️ {note_label}"
-        with st.expander(note_label, expanded=editing):
-            if note["tags"]:
-                st.caption(f"標籤：{note['tags']}")
-            st.caption(
-                f"重溫 {note['review_count']} 次｜"
-                f"上次重溫：{format_note_time(note['last_reviewed_at'])}"
-            )
-            if editing:
-                with st.form(f"edit_note_form_{note['id']}"):
-                    edited_title = st.text_input(
-                        "標題",
-                        value=note["title"],
-                        key=f"edit_note_title_{note['id']}",
-                    )
-                    edited_tags = st.text_input(
-                        "標籤（以逗號分隔）",
-                        value=note["tags"],
-                        key=f"edit_note_tags_{note['id']}",
-                    )
-                    edited_content = st.text_area(
-                        "內容",
-                        value=note["content"],
-                        height=260,
-                        key=f"edit_note_content_{note['id']}",
-                    )
-                    save_col, cancel_col = st.columns(2)
-                    with save_col:
-                        save_clicked = st.form_submit_button(
-                            "儲存變更",
-                            use_container_width=True,
-                            type="primary",
-                        )
-                    with cancel_col:
-                        cancel_clicked = st.form_submit_button(
-                            "取消",
-                            use_container_width=True,
-                        )
-                if save_clicked:
-                    if not edited_content.strip():
-                        st.error("筆記內容不能空白。")
-                    else:
-                        update_note(
-                            note["id"],
-                            edited_title,
-                            edited_content,
-                            edited_tags,
-                        )
-                        st.session_state.editing_note_id = None
-                        st.session_state.note_flash = "筆記已更新。"
-                        st.rerun()
-                if cancel_clicked:
-                    st.session_state.editing_note_id = None
-                    st.rerun()
-            else:
-                st.markdown(note["content"])
-                review_col, edit_col, delete_col = st.columns(3)
-                with review_col:
-                    if st.button(
-                        "已重溫",
-                        key=f"review_note_{note['id']}",
-                        use_container_width=True,
-                    ):
-                        review_note(note["id"])
-                        st.rerun()
-                with edit_col:
-                    if st.button(
-                        "編輯",
-                        key=f"edit_note_{note['id']}",
-                        use_container_width=True,
-                    ):
-                        st.session_state.editing_note_id = note["id"]
-                        st.rerun()
-                with delete_col:
-                    if st.button(
-                        "刪除",
-                        key=f"delete_note_{note['id']}",
-                        use_container_width=True,
-                    ):
-                        delete_note(note["id"])
-                        st.rerun()
+def markdown_filename(title: str) -> str:
+    stem = re.sub(r'[\\/:*?"<>|]+', "_", title.strip()) or "note"
+    return f"{stem}.md"
 
 
 def build_user_content(
@@ -1895,12 +1771,6 @@ auto_trash_inactive_chats()
 
 if "notes" not in st.session_state:
     st.session_state.notes = load_notes()
-
-if "show_notes_view" not in st.session_state:
-    st.session_state.show_notes_view = False
-
-if "editing_note_id" not in st.session_state:
-    st.session_state.editing_note_id = None
 
 if "prompt_templates" not in st.session_state:
     st.session_state.prompt_templates = load_prompt_templates()
@@ -2330,17 +2200,103 @@ with st.sidebar:
                     "多聊幾輪或使用較長的 system prompt 後再觀察。"
                 )
 
-    notes_open = bool(st.session_state.get("show_notes_view"))
-    note_count = len(st.session_state.notes)
-    if st.button(
-        f"📝 筆記重溫（{note_count}）" if note_count else "📝 筆記重溫",
-        key="toggle_notes_view",
-        use_container_width=True,
-        type="primary" if notes_open else "secondary",
-    ):
-        st.session_state.show_notes_view = not notes_open
-        st.session_state.editing_note_id = None
-        st.rerun()
+    with st.expander("筆記重溫", expanded=False):
+        if st.session_state.get("note_flash"):
+            st.success(st.session_state.pop("note_flash"))
+
+        all_notes = sorted(
+            st.session_state.notes.values(),
+            key=lambda item: item["created_at"],
+            reverse=True,
+        )
+        note_query = st.text_input(
+            "搜尋筆記（標題／內容／標籤）",
+            key="note_search",
+        ).strip().lower()
+        if note_query:
+            visible_notes = [
+                note
+                for note in all_notes
+                if note_query in note["title"].lower()
+                or note_query in note["content"].lower()
+                or note_query in note["tags"].lower()
+            ]
+        else:
+            visible_notes = all_notes
+
+        if st.button(
+            "隨機重溫",
+            use_container_width=True,
+            disabled=not visible_notes,
+        ):
+            st.session_state.random_note_id = random.choice(
+                [note["id"] for note in visible_notes]
+            )
+
+        random_note_id = st.session_state.get("random_note_id")
+        random_note = st.session_state.notes.get(random_note_id)
+        if random_note is not None:
+            with st.expander(
+                f"{random_note['title'] or '（無標題）'}",
+                expanded=True,
+            ):
+                if random_note["tags"]:
+                    st.caption(f"標籤：{random_note['tags']}")
+                st.caption(
+                    f"重溫 {random_note['review_count']} 次｜"
+                    f"上次重溫：{format_note_time(random_note['last_reviewed_at'])}"
+                )
+                st.markdown(random_note["content"])
+
+        if not visible_notes:
+            st.caption("沒有符合的筆記。" if all_notes else "尚無筆記。")
+
+        for note in visible_notes:
+            with st.expander(f"{note['title'] or '（無標題）'}", expanded=False):
+                if note["tags"]:
+                    st.caption(f"標籤：{note['tags']}")
+                st.caption(
+                    f"重溫 {note['review_count']} 次｜"
+                    f"上次重溫：{format_note_time(note['last_reviewed_at'])}"
+                )
+                st.markdown(note["content"])
+                review_col, delete_col = st.columns(2)
+                with review_col:
+                    if st.button(
+                        "已重溫",
+                        key=f"review_note_{note['id']}",
+                        use_container_width=True,
+                    ):
+                        review_note(note["id"])
+                        st.rerun()
+                with delete_col:
+                    if st.button(
+                        "刪除",
+                        key=f"delete_note_{note['id']}",
+                        use_container_width=True,
+                    ):
+                        delete_note(note["id"])
+                        st.rerun()
+
+        if all_notes:
+            export_ids = [note["id"] for note in all_notes]
+            selected_note_id = st.selectbox(
+                "選擇筆記匯出",
+                options=export_ids,
+                format_func=lambda note_id: (
+                    st.session_state.notes[note_id]["title"] or "（無標題）"
+                ),
+            )
+            selected_note = st.session_state.notes.get(selected_note_id)
+            if selected_note is not None:
+                st.download_button(
+                    "匯出 Markdown",
+                    data=note_to_markdown(selected_note),
+                    file_name=markdown_filename(selected_note["title"]),
+                    mime="text/markdown",
+                    use_container_width=True,
+                    key=f"export_note_{selected_note_id}",
+                )
 
     with st.expander("模型與推理", expanded=True):
         st.selectbox(
@@ -2377,30 +2333,6 @@ if truncate_from_turn_id is not None:
     st.rerun()
 
 # ---------------- 主畫面 ----------------
-if st.session_state.get("show_notes_view"):
-    if st.session_state.get("editing_note_id") not in st.session_state.notes:
-        st.session_state.editing_note_id = None
-    notes_flex = st.container(key="main_flex")
-    with notes_flex:
-        with st.container(key="main_header"):
-            notes_title_col, notes_close_col = st.columns(
-                [8, 2], vertical_alignment="center"
-            )
-            with notes_title_col:
-                st.subheader("📝 筆記重溫")
-            with notes_close_col:
-                if st.button(
-                    "返回對話",
-                    key="close_notes_view",
-                    use_container_width=True,
-                ):
-                    st.session_state.show_notes_view = False
-                    st.session_state.editing_note_id = None
-                    st.rerun()
-        with st.container(key="main_scroll", border=False):
-            render_notes_view()
-    st.stop()
-
 if st.session_state.get("refresh_dialog_chat_id") == cid:
     _open_draft = get_refresh_draft(cid)
     if _open_draft is not None:
