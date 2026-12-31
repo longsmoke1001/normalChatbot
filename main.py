@@ -53,10 +53,16 @@ def get_secret(name: str) -> str | None:
         return None
     value = str(value).strip()
     return value or None
-db_url = get_secret("DATABASE_URL")
-if db_url:
-    print("URL tail:", db_url[-80:])
-DATABASE_URL = get_secret("DATABASE_URL") or f"sqlite:///{Path.cwd() / 'prompt_studio.db'}"
+def resolve_database_url() -> str:
+    url = get_secret("DATABASE_URL") or f"sqlite:///{Path.cwd() / 'prompt_studio.db'}"
+    # 統一使用 psycopg 3 驅動，相容常見的 PostgreSQL URL 寫法。
+    for prefix in ("postgresql+psycopg2://", "postgresql+psycopg://", "postgresql://", "postgres://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
+DATABASE_URL = resolve_database_url()
 def check_access_gate() -> None:
     app_password = get_secret("APP_PASSWORD")
     if not app_password or st.session_state.get("access_granted") is True:
@@ -448,17 +454,34 @@ class PromptTemplate(Base):
 
 @st.cache_resource(show_spinner=False)
 def get_engine() -> Engine:
-    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+    engine_kwargs: dict[str, Any] = {}
+    connect_args: dict[str, Any] = {}
+    if DATABASE_URL.startswith("sqlite"):
+        # check_same_thread 只適用於 SQLite，傳給 PostgreSQL 會造成 ProgrammingError。
+        connect_args["check_same_thread"] = False
+    else:
+        engine_kwargs["pool_pre_ping"] = True
+        if DATABASE_URL.startswith("postgresql+psycopg://"):
+            # Neon pooler/交易池模式不支援 prepared statements。
+            connect_args["prepare_threshold"] = None
+    if connect_args:
+        engine_kwargs["connect_args"] = connect_args
+    engine = create_engine(DATABASE_URL, **engine_kwargs)
     Base.metadata.create_all(engine)
+    timestamp_sql = (
+        "TIMESTAMP WITH TIME ZONE"
+        if engine.dialect.name == "postgresql"
+        else "DATETIME"
+    )
     chat_columns = {
         col["name"] for col in sa_inspect(engine).get_columns("chats")
     }
     if "deleted_at" not in chat_columns:
         with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE chats ADD COLUMN deleted_at DATETIME"))
+            conn.execute(text(f"ALTER TABLE chats ADD COLUMN deleted_at {timestamp_sql}"))
     if "last_used_at" not in chat_columns:
         with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE chats ADD COLUMN last_used_at DATETIME"))
+            conn.execute(text(f"ALTER TABLE chats ADD COLUMN last_used_at {timestamp_sql}"))
     turn_columns = {
         col["name"] for col in sa_inspect(engine).get_columns("turns")
     }
@@ -467,7 +490,7 @@ def get_engine() -> Engine:
             conn.execute(text("ALTER TABLE turns ADD COLUMN request_user TEXT"))
     if "deleted_at" not in turn_columns:
         with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE turns ADD COLUMN deleted_at DATETIME"))
+            conn.execute(text(f"ALTER TABLE turns ADD COLUMN deleted_at {timestamp_sql}"))
     if "compacted_by_summary_id" not in turn_columns:
         with engine.begin() as conn:
             conn.execute(
@@ -478,12 +501,12 @@ def get_engine() -> Engine:
     if "context_at" not in turn_columns:
         with engine.begin() as conn:
             conn.execute(
-                text("ALTER TABLE turns ADD COLUMN context_at DATETIME")
+                text(f"ALTER TABLE turns ADD COLUMN context_at {timestamp_sql}")
             )
     if "recalled_at" not in turn_columns:
         with engine.begin() as conn:
             conn.execute(
-                text("ALTER TABLE turns ADD COLUMN recalled_at DATETIME")
+                text(f"ALTER TABLE turns ADD COLUMN recalled_at {timestamp_sql}")
             )
     # 舊資料中仍在上下文內的問答，以原本時間作為上下文次序。
     with engine.begin() as conn:
