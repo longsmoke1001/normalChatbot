@@ -38,7 +38,9 @@ load_dotenv()
 
 st.set_page_config(page_title="DeepSeek Prompt Studio", layout="wide")
 
-
+db_url = get_secret("DATABASE_URL")
+if db_url:
+    print("URL tail:", db_url[-80:])
 def get_secret(name: str) -> str | None:
     """優先讀取 st.secrets，找不到時退回環境變數（相容本機 .env）。"""
     value = None
