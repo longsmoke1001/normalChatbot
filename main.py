@@ -12,7 +12,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import certifi
 import streamlit as st
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -56,10 +58,31 @@ def get_secret(name: str) -> str | None:
 def resolve_database_url() -> str:
     url = get_secret("DATABASE_URL") or f"sqlite:///{Path.cwd() / 'prompt_studio.db'}"
     # 統一使用 psycopg 3 驅動，相容常見的 PostgreSQL URL 寫法。
-    for prefix in ("postgresql+psycopg2://", "postgresql+psycopg://", "postgresql://", "postgres://"):
-        if url.startswith(prefix):
-            return "postgresql+psycopg://" + url[len(prefix):]
-    return url
+    postgres_prefixes = (
+        "postgresql+psycopg2://",
+        "postgresql+psycopg://",
+        "postgresql://",
+        "postgres://",
+    )
+    matched_prefix = next(
+        (prefix for prefix in postgres_prefixes if url.startswith(prefix)), None
+    )
+    if matched_prefix is None:
+        return url
+    url = "postgresql+psycopg://" + url[len(matched_prefix):]
+
+    # libpq 的 verify-full / verify-ca 需要明確指定 CA 根憑證檔案，
+    # 否則會出現 root certificate file does not exist 的 OperationalError。
+    parts = urlsplit(url)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    params = dict(query)
+    if params.get("sslmode") in {"verify-full", "verify-ca"} and not params.get(
+        "sslrootcert"
+    ):
+        query.append(("sslrootcert", certifi.where()))
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+    )
 
 
 DATABASE_URL = resolve_database_url()
