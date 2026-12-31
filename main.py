@@ -123,7 +123,25 @@ st.markdown(
         display: none !important;
     }
     [data-testid="stMainBlockContainer"] {
-        padding: 0.5rem 1.5rem 5rem 1.5rem;
+        height: 100vh;
+        max-height: 100vh;
+        overflow: hidden;
+        box-sizing: border-box;
+        padding: 0.25rem 1.5rem 0.25rem 1.5rem;
+    }
+    [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {
+        height: 100%;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+    [data-testid="stMainBlockContainer"]
+        > [data-testid="stVerticalBlock"]
+        > [data-testid="stLayoutWrapper"] {
+        flex: 1 1 auto;
+        height: 100%;
+        min-height: 0;
     }
     [data-testid="stSidebarUserContent"] {
         padding: 0.75rem 0.8rem 1rem 0.8rem;
@@ -148,6 +166,95 @@ st.markdown(
     }
     [data-testid="stChatMessage"] {
         padding: 0.5rem 0.7rem;
+    }
+    .st-key-main_flex {
+        flex: 1 1 auto;
+        height: 100%;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 0.2rem;
+        overflow: hidden;
+    }
+    .st-key-main_header {
+        flex: 0 0 auto;
+        z-index: 2;
+        gap: 0.2rem;
+        padding: 0 0 0.25rem 0;
+        background-color: #0e1117;
+        border-bottom: 1px solid rgba(128, 128, 128, 0.3);
+    }
+    .st-key-main_header [data-testid="stHeadingWithActionElements"] {
+        margin: 0 !important;
+        padding: 0 !important;
+    }
+    .st-key-main_header h3 {
+        margin: 0 !important;
+        padding: 0 !important;
+        font-size: 1.15rem !important;
+        line-height: 1.25 !important;
+    }
+    .st-key-main_header .stButton button {
+        min-height: 1.6rem;
+        padding: 0.1rem 0.5rem;
+    }
+    .st-key-main_header .stButton button p {
+        font-size: 0.8rem;
+        line-height: 1.15;
+    }
+    .st-key-main_header [data-testid="stCaptionContainer"] p {
+        margin: 0;
+        font-size: 0.74rem;
+        line-height: 1.25;
+    }
+    .st-key-main_header [data-testid="stExpander"] summary {
+        min-height: 1.5rem;
+        padding: 0.15rem 0.45rem;
+    }
+    .st-key-main_header [data-testid="stExpander"] summary p {
+        font-size: 0.8rem;
+        line-height: 1.2;
+    }
+    .st-key-main_header [data-testid="stExpanderDetails"] {
+        max-height: 20vh;
+        overflow-y: auto;
+        padding: 0.35rem 0.5rem 0.4rem 0.5rem;
+    }
+    .st-key-main_scroll {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+        padding-right: 0.35rem;
+        scrollbar-gutter: stable;
+    }
+    .st-key-main_bottom {
+        flex: 0 0 auto;
+        gap: 0.15rem;
+        padding-top: 0;
+    }
+    .st-key-main_bottom [data-testid="stToggle"] label {
+        min-height: 1.5rem;
+        gap: 0.35rem;
+    }
+    .st-key-main_bottom [data-testid="stToggle"] label p {
+        font-size: 0.8rem;
+        line-height: 1.2;
+    }
+    .st-key-main_bottom [data-testid="stToggle"] [data-baseweb="checkbox"] {
+        transform: scale(0.85);
+        transform-origin: left center;
+    }
+    .st-key-main_flex > [data-testid="stLayoutWrapper"] {
+        flex: 0 0 auto;
+        min-height: 0;
+    }
+    .st-key-main_flex
+        > [data-testid="stLayoutWrapper"]:has(> .st-key-main_scroll) {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
     }
     hr {
         margin: 0.4rem 0 !important;
@@ -2086,12 +2193,6 @@ if truncate_from_idx is not None:
     st.rerun()
 
 # ---------------- 主畫面 ----------------
-st.subheader(f"DeepSeek Prompt Studio — {chat['name']}")
-if st.session_state.get("refresh_flash"):
-    st.success(st.session_state.pop("refresh_flash"))
-if st.session_state.get("refresh_error"):
-    st.error(st.session_state.pop("refresh_error"))
-
 if st.session_state.get("refresh_dialog_chat_id") == cid:
     _open_draft = get_refresh_draft(cid)
     if _open_draft is not None:
@@ -2099,96 +2200,89 @@ if st.session_state.get("refresh_dialog_chat_id") == cid:
     else:
         st.session_state.refresh_dialog_chat_id = None
 
-tab_chat = st.container()
-
-with tab_chat:
-    action_col, action_note_col = st.columns([1.3, 4.7])
-    with action_col:
-        if pending_draft is not None:
-            if st.button(
-                "繼續檢視 System Prompt 草稿",
-                key=f"open_refresh_draft_{cid}",
+main_flex = st.container(key="main_flex")
+with main_flex:
+    with st.container(key="main_header"):
+        if st.session_state.get("refresh_flash"):
+            st.success(st.session_state.pop("refresh_flash"))
+        if st.session_state.get("refresh_error"):
+            st.error(st.session_state.pop("refresh_error"))
+        title_col, action_col = st.columns(
+            [4.7, 1.3], vertical_alignment="center"
+        )
+        with title_col:
+            st.subheader(f"DeepSeek Prompt Studio — {chat['name']}")
+        with action_col:
+            if pending_draft is not None:
+                if st.button(
+                    "繼續檢視 System Prompt 草稿",
+                    key=f"open_refresh_draft_{cid}",
+                    use_container_width=True,
+                ):
+                    st.session_state.refresh_dialog_chat_id = cid
+                    st.rerun()
+            elif st.button(
+                "刷新對話",
+                key=f"refresh_chat_{cid}",
                 use_container_width=True,
+                disabled=not context_turns(chat),
+                help=(
+                    "參考目前的 System Prompt 和上下文問答，改寫成更完整、已去重並包含"
+                    "「用戶偏好、用戶背景資料、用戶目前工作進度、助理關鍵結論」的新版本；"
+                    "確認後問答留在畫面並變灰。"
+                ),
             ):
-                st.session_state.refresh_dialog_chat_id = cid
+                try:
+                    with st.spinner("正在生成新 System Prompt 草稿…"):
+                        create_refresh_draft(chat, selected_model)
+                except Exception as exc:
+                    st.session_state.refresh_error = f"整理失敗：{exc}"
+                else:
+                    st.session_state.refresh_dialog_chat_id = cid
                 st.rerun()
-        elif st.button(
-            "刷新對話",
-            key=f"refresh_chat_{cid}",
-            use_container_width=True,
-            disabled=not context_turns(chat),
-            help=(
-                "參考目前的 System Prompt 和上下文問答，改寫成更完整、已去重並包含"
-                "「用戶偏好、用戶背景資料、用戶目前工作進度、助理關鍵結論」的新版本；"
-                "確認後問答留在畫面並變灰。"
+
+
+        current_template_name = next(
+            (
+                template_name
+                for template_name, template_prompt in st.session_state.prompt_templates.items()
+                if template_prompt == chat["system_prompt"]
             ),
-        ):
-            try:
-                with st.spinner("正在生成新 System Prompt 草稿…"):
-                    create_refresh_draft(chat, selected_model)
-            except Exception as exc:
-                st.session_state.refresh_error = f"整理失敗：{exc}"
-            else:
-                st.session_state.refresh_dialog_chat_id = cid
-            st.rerun()
-    with action_note_col:
-        if pending_draft is not None:
-            st.caption(
-                "新 System Prompt 草稿待確認；"
-                "確認或取消前，此對話暫停接收新問題及操作問答。"
-            )
-        else:
-            st.caption(
-                "刷新會參考目前的 System Prompt 與上下文問答，改寫成更完整、已去重並包含"
-                "用戶偏好、用戶背景資料、用戶目前工作進度、助理關鍵結論的新版本；"
-                "已棄問答不會進入 prompt。"
-            )
-
-    current_template_name = next(
-        (
-            template_name
-            for template_name, template_prompt in st.session_state.prompt_templates.items()
-            if template_prompt == chat["system_prompt"]
-        ),
-        "自訂",
-    )
-    with st.expander(f"System Prompt — {current_template_name}", expanded=False):
-        st.caption(
-            f"模板：{current_template_name}｜每次刷新都會以此 System Prompt 為基礎，"
-            "改寫成更完整且已去重的新版本。"
+            "自訂",
         )
-        st.markdown(chat["system_prompt"] or "（空白）")
+        with st.expander(f"System Prompt — {current_template_name}", expanded=False):
+            st.markdown(chat["system_prompt"] or "（空白）")
 
-    if not context_turns(chat):
-        st.caption("尚無在上下文中的問答，直接在下方輸入問題即可。")
 
-    # 已棄問答仍留在原時間位置，但只把聊天泡泡灰階化，不影響操作按鈕。
-    discarded_ids = [
-        turn["id"] for turn in chat["turns"] if turn.get("deleted_at") is not None
-    ]
-    if discarded_ids:
-        css_rules = "\n".join(
-            f'.st-key-turnwrap_{tid} [data-testid="stChatMessage"] '
-            "{ opacity: 0.5; filter: grayscale(1); }"
-            for tid in discarded_ids
-        )
-        st.markdown(f"<style>{css_rules}</style>", unsafe_allow_html=True)
+    with st.container(key="main_scroll", border=False):
+        if not context_turns(chat):
+            st.caption("尚無在上下文中的問答，直接在下方輸入問題即可。")
 
-    for idx, turn in enumerate(chat["turns"], 1):
-        tid = turn["id"]
-        discarded = turn.get("deleted_at") is not None
-        recalled = turn.get("recalled_at") is not None
-        if idx > 1:
-            st.divider()
-        with st.container():
-            editing = tid in st.session_state.editing_turns and not discarded
-            action_col, _ = st.columns([2, 10])
-            with action_col:
-                if pending_draft is not None:
-                    st.caption("System Prompt 更新草稿待確認，暫時鎖定問答操作。")
-                elif discarded:
-                    reply_col, purge_col = st.columns(2)
-                    with reply_col:
+        # 已棄問答仍留在原時間位置，但只把聊天泡泡灰階化，不影響操作按鈕。
+        discarded_ids = [
+            turn["id"] for turn in chat["turns"] if turn.get("deleted_at") is not None
+        ]
+        if discarded_ids:
+            css_rules = "\n".join(
+                f'.st-key-turnwrap_{tid} [data-testid="stChatMessage"] '
+                "{ opacity: 0.5; filter: grayscale(1); }"
+                for tid in discarded_ids
+            )
+            st.markdown(f"<style>{css_rules}</style>", unsafe_allow_html=True)
+
+        for idx, turn in enumerate(chat["turns"], 1):
+            tid = turn["id"]
+            discarded = turn.get("deleted_at") is not None
+            recalled = turn.get("recalled_at") is not None
+            if idx > 1:
+                st.divider()
+            with st.container():
+                editing = tid in st.session_state.editing_turns and not discarded
+                action_col, _ = st.columns([2, 10])
+                with action_col:
+                    if pending_draft is not None:
+                        st.caption("System Prompt 更新草稿待確認，暫時鎖定問答操作。")
+                    elif discarded:
                         if st.button(
                             "回覆",
                             key=f"main_{cid}_{tid}_reply",
@@ -2198,341 +2292,326 @@ with tab_chat:
                             if reply_to_discarded_turn(chat, tid):
                                 chat.pop("last_usage", None)
                             st.rerun()
-                    with purge_col:
+                    elif recalled:
                         if st.button(
-                            "永久刪除",
-                            key=f"main_{cid}_{tid}_purge",
+                            "移出上下文",
+                            key=f"main_{cid}_{tid}_discard",
+                            help="讓這則回覆不再進入 prompt；問答會留在原位並變灰。",
                             use_container_width=True,
                         ):
-                            permanently_delete_turn(tid)
+                            discard_single_turn(chat, tid)
+                            chat.pop("last_usage", None)
                             st.rerun()
-                elif recalled:
-                    if st.button(
-                        "移出上下文",
-                        key=f"main_{cid}_{tid}_discard",
-                        help="讓這則回覆不再進入 prompt；問答會留在原位並變灰。",
+                    elif st.button(
+                        "刪除",
+                        key=f"main_{cid}_{tid}_truncate",
+                        help="刪除此則及之後仍在上下文中的問答；它們會留在畫面並變灰。",
                         use_container_width=True,
                     ):
-                        discard_single_turn(chat, tid)
+                        snapshots = delete_turns(chat, idx - 1)
+                        if snapshots:
+                            st.session_state.undo_truncate = {
+                                "chat_id": cid,
+                                "turns": snapshots,
+                            }
                         chat.pop("last_usage", None)
                         st.rerun()
-                elif st.button(
-                    "刪除",
-                    key=f"main_{cid}_{tid}_truncate",
-                    help="刪除此則及之後仍在上下文中的問答；它們會留在畫面並變灰。",
-                    use_container_width=True,
-                ):
-                    snapshots = delete_turns(chat, idx - 1)
-                    if snapshots:
-                        st.session_state.undo_truncate = {
-                            "chat_id": cid,
-                            "turns": snapshots,
-                        }
-                    chat.pop("last_usage", None)
-                    st.rerun()
-            if discarded:
-                st.caption("已移至垃圾桶・不會進入後續 prompt")
-            elif recalled:
-                st.caption("已回覆・已排到 prompt 最新位置（畫面仍保留在原位）")
-        with st.container(key=f"turnwrap_{tid}"):
-            with st.chat_message("user"):
-                if editing:
-                    turn["user"] = st.text_area(
-                        "問題",
-                        value=turn["user"],
-                        key=f"{cid}_{tid}_u_txt",
-                        placeholder="問題",
-                        height=auto_height(turn["user"]),
-                        label_visibility="collapsed",
-                    )
-                else:
-                    st.markdown(turn["user"] or "（空白問題）")
-                turn_images = turn.get("images") or []
-                if turn_images:
-                    image_cols = st.columns(len(turn_images))
-                    for image_col, image in zip(
-                        image_cols, turn_images, strict=False
-                    ):
-                        with image_col:
-                            st.image(image_data_url(image), width=140)
-
-            assistant_col, note_col = st.columns([12, 2])
-            with assistant_col:
-                with st.chat_message("assistant"):
-                    if turn.get("reasoning"):
-                        with st.expander(
-                            f"思考過程（{turn.get('reasoning_seconds', 0.0):.1f} 秒）",
-                            expanded=False,
-                        ):
-                            st.markdown(turn["reasoning"])
+                if discarded:
+                    st.caption("已移至垃圾桶・不會進入後續 prompt")
+                elif recalled:
+                    st.caption("已回覆・已排到 prompt 最新位置（畫面仍保留在原位）")
+            with st.container(key=f"turnwrap_{tid}"):
+                with st.chat_message("user"):
                     if editing:
-                        turn["assistant"] = st.text_area(
-                            "回答",
-                            value=turn["assistant"],
-                            key=f"{cid}_{tid}_a_txt",
-                            placeholder="回答",
-                            height=auto_height(turn["assistant"]),
+                        turn["user"] = st.text_area(
+                            "問題",
+                            value=turn["user"],
+                            key=f"{cid}_{tid}_u_txt",
+                            placeholder="問題",
+                            height=auto_height(turn["user"]),
                             label_visibility="collapsed",
                         )
                     else:
-                        st.markdown(turn["assistant"] or "（空白回答）")
-            with note_col:
-                with st.popover("筆記", help="存為筆記"):
-                    existing_note_tags = [
-                        tag.strip()
-                        for _note in st.session_state.notes.values()
-                        for tag in _note.get("tags", "").split(",")
-                        if tag.strip()
-                    ]
-                    note_tag_options = list(
-                        dict.fromkeys([*NOTE_TAG_OPTIONS, *existing_note_tags])
-                    )
-                    with st.form(f"note_form_{cid}_{tid}"):
-                        note_title = st.text_input(
-                            "標題",
-                            key=f"note_title_{cid}_{tid}",
-                            placeholder="輸入筆記標題（留空則自動擷取）",
-                        )
-                        note_tag = st.selectbox(
-                            "標籤",
-                            note_tag_options,
-                            index=0,
-                            key=f"note_tag_{cid}_{tid}",
-                        )
-                        note_content = st.text_area(
-                            "筆記內容（可手動修改）",
-                            value=turn["assistant"],
-                            height=200,
-                            key=f"note_content_{cid}_{tid}",
-                        )
-                        note_submitted = st.form_submit_button("確認儲存")
-                    if note_submitted:
-                        if not note_content.strip():
-                            st.error("筆記內容不能空白。")
-                        else:
-                            save_note(
-                                title=note_title,
-                                content=note_content,
-                                chat_id=cid,
-                                turn_id=tid,
-                                tags=note_tag,
+                        st.markdown(turn["user"] or "（空白問題）")
+                    turn_images = turn.get("images") or []
+                    if turn_images:
+                        image_cols = st.columns(len(turn_images))
+                        for image_col, image in zip(
+                            image_cols, turn_images, strict=False
+                        ):
+                            with image_col:
+                                st.image(image_data_url(image), width=140)
+
+                assistant_col, note_col = st.columns([12, 2])
+                with assistant_col:
+                    with st.chat_message("assistant"):
+                        if turn.get("reasoning"):
+                            with st.expander(
+                                f"思考過程（{turn.get('reasoning_seconds', 0.0):.1f} 秒）",
+                                expanded=False,
+                            ):
+                                st.markdown(turn["reasoning"])
+                        if editing:
+                            turn["assistant"] = st.text_area(
+                                "回答",
+                                value=turn["assistant"],
+                                key=f"{cid}_{tid}_a_txt",
+                                placeholder="回答",
+                                height=auto_height(turn["assistant"]),
+                                label_visibility="collapsed",
                             )
-                            st.session_state.note_flash = "筆記已儲存。"
-                            st.rerun()
-
-    persist_turn_edits(chat)
-
-    undo_state = st.session_state.get("undo_truncate")
-    if (
-        undo_state
-        and undo_state.get("chat_id") == cid
-        and undo_state.get("turns")
-    ):
-        undo_info_col, undo_action_col = st.columns(
-            [6, 2], vertical_alignment="center"
-        )
-        with undo_info_col:
-            st.info(
-                f"已刪除 {len(undo_state['turns'])} 則問答，"
-                "提交新問題前可復原。"
-            )
-        with undo_action_col:
-            if st.button(
-                "復原",
-                key=f"undo_truncate_{cid}",
-                use_container_width=True,
-            ):
-                restore_turns(chat, undo_state["turns"])
-                st.session_state.undo_truncate = None
-                st.rerun()
-
-    # ---------------- 底部輸入與串流回覆 ----------------
-    control_cols = st.columns([1.15, 1, 1], vertical_alignment="bottom")
-    with control_cols[0]:
-        use_thinking = st.toggle(
-            "深度思考",
-            value=False,
-            key="use_thinking",
-            disabled=not caps["thinking"] or pending_draft is not None,
-            help=(
-                "開啟後會先輸出思考過程，再給正式回答。"
-                if caps["thinking"]
-                else f"`{selected_model}` 不支援思考模式。"
-            ),
-        )
-    with control_cols[1]:
-        detailed_reply = st.toggle(
-            "詳細回答",
-            value=False,
-            key="detailed_reply",
-            help="關閉為簡潔風格，開啟為詳細風格。",
-        )
-    with control_cols[2]:
-        include_emoji = st.toggle(
-            "包含 Emoji",
-            value=False,
-            key="include_emoji",
-            help="關閉表示不使用 emoji。",
-        )
-    notice_container = st.container()
-    with notice_container:
-        for message in st.session_state.pop("img_errors", []):
-            st.error(message)
-    chat_container = st.container()
-
-    chat_result = st.chat_input(
-        "輸入新問題...",
-        accept_file="multiple" if caps["vision"] else False,
-        file_type=IMAGE_EXTENSIONS,
-        max_upload_size=10,
-        disabled=pending_draft is not None,
-    )
-    new_question = (
-        getattr(chat_result, "text", chat_result)
-        if chat_result is not None
-        else None
-    )
-    submitted_files = (
-        getattr(chat_result, "files", []) if chat_result is not None else []
-    )
-
-    if new_question:
-        images_for_request: list[dict[str, Any]] = []
-        if caps["vision"] and submitted_files:
-            uploaded_files = [(f.name, f.getvalue()) for f in submitted_files]
-            images_for_request, image_errors, _ = add_image_attachments(
-                uploaded_files,
-                [],
-                set(),
-            )
-            if image_errors:
-                st.session_state.img_errors = image_errors
-        elif submitted_files and not caps["vision"]:
-            chat_container.warning(
-                f"`{selected_model}` 不支援圖片，本次已忽略 {len(submitted_files)} 張圖。"
-            )
-        reply_style = "詳細" if detailed_reply else "簡潔"
-        emoji_text = "使用 emoji" if include_emoji else "不使用 emoji"
-        style_suffix = f"\n\n[回覆風格：{reply_style}；{emoji_text}]"
-        styled_question = new_question + style_suffix
-        messages = build_messages(
-            chat,
-            new_question=styled_question,
-            new_images=images_for_request,
-        )
-        thinking_enabled = use_thinking and caps["thinking"]
-
-        with chat_container.chat_message("user"):
-            st.write(new_question)
-            for image in images_for_request:
-                st.image(image_data_url(image), width=180)
-
-        reasoning_text = ""
-        answer_text = ""
-        reasoning_seconds = 0.0
-        error_message: str | None = None
-        usage_obj: Any = None
-
-        with chat_container.chat_message("assistant"):
-            # 思考區塊先建立，確保它永遠在正式回答上方。
-            reasoning_slot = st.empty()
-            status = None
-            reasoning_ph = None
-            if thinking_enabled:
-                status = reasoning_slot.status("思考中…", expanded=False)
-                reasoning_ph = status.empty()
-            answer_ph = st.empty()
-
-            first_reasoning_at: float | None = None
-            last_reasoning_at: float | None = None
-            started_at = time.perf_counter()
-
-            create_kwargs: dict[str, Any] = {
-                "model": selected_model,
-                "messages": messages,
-                "stream": True,
-                "stream_options": {"include_usage": True},
-                "extra_body": {
-                    "thinking": {
-                        "type": "enabled" if thinking_enabled else "disabled"
-                    }
-                },
-            }
-            if thinking_enabled:
-                create_kwargs["reasoning_effort"] = "high"
-
-            try:
-                stream = client.chat.completions.create(**create_kwargs)
-                for chunk in stream:
-                    chunk_usage = getattr(chunk, "usage", None)
-                    if chunk_usage is None:
-                        chunk_usage = (
-                            getattr(chunk, "model_extra", None) or {}
-                        ).get("usage")
-                    if chunk_usage is not None:
-                        usage_obj = chunk_usage
-                    if not chunk.choices:
-                        continue
-                    delta = chunk.choices[0].delta
-
-                    reasoning_piece = delta_text(delta, "reasoning_content")
-                    if reasoning_piece and reasoning_ph is not None:
-                        now = time.perf_counter()
-                        if first_reasoning_at is None:
-                            first_reasoning_at = now
-                        last_reasoning_at = now
-                        reasoning_text += reasoning_piece
-                        reasoning_ph.markdown(reasoning_text)
-
-                    content_piece = delta.content or ""
-                    if content_piece:
-                        answer_text += content_piece
-                        answer_ph.markdown(answer_text)
-
-                if not answer_text:
-                    error_message = "模型沒有回傳任何內容。"
-            except Exception as exc:  # 顯示錯誤即可，不要讓整頁掛掉
-                error_message = str(exc)
-            finally:
-                if status is not None:
-                    if reasoning_text:
-                        end_at = last_reasoning_at or time.perf_counter()
-                        start_reasoning = first_reasoning_at or started_at
-                        reasoning_seconds = max(
-                            0.0, end_at - start_reasoning
+                        else:
+                            st.markdown(turn["assistant"] or "（空白回答）")
+                with note_col:
+                    with st.popover("筆記", help="存為筆記"):
+                        existing_note_tags = [
+                            tag.strip()
+                            for _note in st.session_state.notes.values()
+                            for tag in _note.get("tags", "").split(",")
+                            if tag.strip()
+                        ]
+                        note_tag_options = list(
+                            dict.fromkeys([*NOTE_TAG_OPTIONS, *existing_note_tags])
                         )
-                        status.update(
-                            label=f"已思考（{reasoning_seconds:.1f} 秒）",
-                            state="complete",
-                        )
-                    else:
-                        reasoning_slot.empty()
+                        with st.form(f"note_form_{cid}_{tid}"):
+                            note_title = st.text_input(
+                                "標題",
+                                key=f"note_title_{cid}_{tid}",
+                                placeholder="輸入筆記標題（留空則自動擷取）",
+                            )
+                            note_tag = st.selectbox(
+                                "標籤",
+                                note_tag_options,
+                                index=0,
+                                key=f"note_tag_{cid}_{tid}",
+                            )
+                            note_content = st.text_area(
+                                "筆記內容（可手動修改）",
+                                value=turn["assistant"],
+                                height=200,
+                                key=f"note_content_{cid}_{tid}",
+                            )
+                            note_submitted = st.form_submit_button("確認儲存")
+                        if note_submitted:
+                            if not note_content.strip():
+                                st.error("筆記內容不能空白。")
+                            else:
+                                save_note(
+                                    title=note_title,
+                                    content=note_content,
+                                    chat_id=cid,
+                                    turn_id=tid,
+                                    tags=note_tag,
+                                )
+                                st.session_state.note_flash = "筆記已儲存。"
+                                st.rerun()
 
-            if error_message:
-                chat_container.error(f"呼叫模型失敗：{error_message}")
+        persist_turn_edits(chat)
+        notice_container = st.container()
+        with notice_container:
+            for message in st.session_state.pop("img_errors", []):
+                st.error(message)
+        chat_container = st.container()
 
-        if error_message is None:
-            if usage_obj is not None:
-                chat["last_usage"] = {
-                    "prompt_cache_hit_tokens": usage_int(
-                        usage_obj, "prompt_cache_hit_tokens"
-                    ),
-                    "prompt_cache_miss_tokens": usage_int(
-                        usage_obj, "prompt_cache_miss_tokens"
-                    ),
-                    "total_tokens": usage_int(usage_obj, "total_tokens"),
+    with st.container(key="main_bottom"):
+        undo_state = st.session_state.get("undo_truncate")
+        if (
+            undo_state
+            and undo_state.get("chat_id") == cid
+            and undo_state.get("turns")
+        ):
+            undo_info_col, undo_action_col = st.columns(
+                [6, 2], vertical_alignment="center"
+            )
+            with undo_info_col:
+                st.info(
+                    f"已刪除 {len(undo_state['turns'])} 則問答，"
+                    "提交新問題前可復原。"
+                )
+            with undo_action_col:
+                if st.button(
+                    "復原",
+                    key=f"undo_truncate_{cid}",
+                    use_container_width=True,
+                ):
+                    restore_turns(chat, undo_state["turns"])
+                    st.session_state.undo_truncate = None
+                    st.rerun()
+
+        # ---------------- 底部輸入與串流回覆 ----------------
+        control_cols = st.columns([1.15, 1, 6], vertical_alignment="bottom")
+        with control_cols[0]:
+            use_thinking = st.toggle(
+                "深度思考",
+                value=False,
+                key="use_thinking",
+                disabled=not caps["thinking"] or pending_draft is not None,
+                help=(
+                    "開啟後會先輸出思考過程，再給正式回答。"
+                    if caps["thinking"]
+                    else f"`{selected_model}` 不支援思考模式。"
+                ),
+            )
+        with control_cols[1]:
+            detailed_reply = st.toggle(
+                "詳細回答",
+                value=False,
+                key="detailed_reply",
+                help="關閉為簡潔風格，開啟為詳細風格。",
+            )
+
+chat_result = st.chat_input(
+    "輸入新問題...",
+    accept_file="multiple" if caps["vision"] else False,
+    file_type=IMAGE_EXTENSIONS,
+    max_upload_size=10,
+    disabled=pending_draft is not None,
+)
+new_question = (
+    getattr(chat_result, "text", chat_result)
+    if chat_result is not None
+    else None
+)
+submitted_files = (
+    getattr(chat_result, "files", []) if chat_result is not None else []
+)
+
+if new_question:
+    images_for_request: list[dict[str, Any]] = []
+    if caps["vision"] and submitted_files:
+        uploaded_files = [(f.name, f.getvalue()) for f in submitted_files]
+        images_for_request, image_errors, _ = add_image_attachments(
+            uploaded_files,
+            [],
+            set(),
+        )
+        if image_errors:
+            st.session_state.img_errors = image_errors
+    elif submitted_files and not caps["vision"]:
+        chat_container.warning(
+            f"`{selected_model}` 不支援圖片，本次已忽略 {len(submitted_files)} 張圖。"
+        )
+    reply_style = "詳細" if detailed_reply else "簡潔"
+    style_suffix = f"\n\n[回覆風格：{reply_style}]"
+    styled_question = new_question + style_suffix
+    messages = build_messages(
+        chat,
+        new_question=styled_question,
+        new_images=images_for_request,
+    )
+    thinking_enabled = use_thinking and caps["thinking"]
+
+    with chat_container.chat_message("user"):
+        st.write(new_question)
+        for image in images_for_request:
+            st.image(image_data_url(image), width=180)
+
+    reasoning_text = ""
+    answer_text = ""
+    reasoning_seconds = 0.0
+    error_message: str | None = None
+    usage_obj: Any = None
+
+    with chat_container.chat_message("assistant"):
+        # 思考區塊先建立，確保它永遠在正式回答上方。
+        reasoning_slot = st.empty()
+        status = None
+        reasoning_ph = None
+        if thinking_enabled:
+            status = reasoning_slot.status("思考中…", expanded=False)
+            reasoning_ph = status.empty()
+        answer_ph = st.empty()
+
+        first_reasoning_at: float | None = None
+        last_reasoning_at: float | None = None
+        started_at = time.perf_counter()
+
+        create_kwargs: dict[str, Any] = {
+            "model": selected_model,
+            "messages": messages,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "extra_body": {
+                "thinking": {
+                    "type": "enabled" if thinking_enabled else "disabled"
                 }
-            new_turn = make_turn(
-                user=new_question,
-                request_user=styled_question,
-                assistant=answer_text,
-                reasoning=reasoning_text,
-                reasoning_seconds=reasoning_seconds,
-                thinking=thinking_enabled,
-                model=selected_model,
-                images=images_for_request,
-            )
-            add_turn(cid, new_turn)
-            chat["turns"].append(new_turn)
-            st.session_state.undo_truncate = None
-            st.rerun()
+            },
+        }
+        if thinking_enabled:
+            create_kwargs["reasoning_effort"] = "high"
+
+        try:
+            stream = client.chat.completions.create(**create_kwargs)
+            for chunk in stream:
+                chunk_usage = getattr(chunk, "usage", None)
+                if chunk_usage is None:
+                    chunk_usage = (
+                        getattr(chunk, "model_extra", None) or {}
+                    ).get("usage")
+                if chunk_usage is not None:
+                    usage_obj = chunk_usage
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+
+                reasoning_piece = delta_text(delta, "reasoning_content")
+                if reasoning_piece and reasoning_ph is not None:
+                    now = time.perf_counter()
+                    if first_reasoning_at is None:
+                        first_reasoning_at = now
+                    last_reasoning_at = now
+                    reasoning_text += reasoning_piece
+                    reasoning_ph.markdown(reasoning_text)
+
+                content_piece = delta.content or ""
+                if content_piece:
+                    answer_text += content_piece
+                    answer_ph.markdown(answer_text)
+
+            if not answer_text:
+                error_message = "模型沒有回傳任何內容。"
+        except Exception as exc:  # 顯示錯誤即可，不要讓整頁掛掉
+            error_message = str(exc)
+        finally:
+            if status is not None:
+                if reasoning_text:
+                    end_at = last_reasoning_at or time.perf_counter()
+                    start_reasoning = first_reasoning_at or started_at
+                    reasoning_seconds = max(
+                        0.0, end_at - start_reasoning
+                    )
+                    status.update(
+                        label=f"已思考（{reasoning_seconds:.1f} 秒）",
+                        state="complete",
+                    )
+                else:
+                    reasoning_slot.empty()
+
+        if error_message:
+            chat_container.error(f"呼叫模型失敗：{error_message}")
+
+    if error_message is None:
+        if usage_obj is not None:
+            chat["last_usage"] = {
+                "prompt_cache_hit_tokens": usage_int(
+                    usage_obj, "prompt_cache_hit_tokens"
+                ),
+                "prompt_cache_miss_tokens": usage_int(
+                    usage_obj, "prompt_cache_miss_tokens"
+                ),
+                "total_tokens": usage_int(usage_obj, "total_tokens"),
+            }
+        new_turn = make_turn(
+            user=new_question,
+            request_user=styled_question,
+            assistant=answer_text,
+            reasoning=reasoning_text,
+            reasoning_seconds=reasoning_seconds,
+            thinking=thinking_enabled,
+            model=selected_model,
+            images=images_for_request,
+        )
+        add_turn(cid, new_turn)
+        chat["turns"].append(new_turn)
+        st.session_state.undo_truncate = None
+        st.rerun()
