@@ -1050,13 +1050,16 @@ def _turn_snapshot(turn: dict) -> dict:
     }
 
 
-def delete_turns(chat: dict, keep_count: int) -> list[dict]:
-    """把指定畫面位置起仍在上下文中的問答標為已棄，但不從畫面移除。"""
-    removed = [
-        turn
-        for turn in chat["turns"][keep_count:]
-        if turn.get("deleted_at") is None
-    ]
+def delete_turns(chat: dict, turn_id: str) -> list[dict]:
+    """把上下文次序中指定問答起仍在上下文中的問答標為已棄，但不從畫面移除。"""
+    ordered = context_turns(chat)
+    start = next(
+        (index for index, turn in enumerate(ordered) if turn["id"] == turn_id),
+        None,
+    )
+    if start is None:
+        return []
+    removed = ordered[start:]
     if not removed:
         return []
     snapshots = [_turn_snapshot(turn) for turn in removed]
@@ -1668,7 +1671,7 @@ if "refresh_drafts" not in st.session_state:
 
 pending_draft = get_refresh_draft(cid)
 
-truncate_from_idx: int | None = None
+truncate_from_turn_id: str | None = None
 
 # ---------------- 左側控制欄 ----------------
 with st.sidebar:
@@ -2014,14 +2017,7 @@ with st.sidebar:
                         disabled=pending_draft is not None,
                         help="把它們移出 prompt；問答仍會留在主畫面並變灰。",
                     ):
-                        truncate_from_idx = next(
-                            (
-                                index
-                                for index, item in enumerate(chat["turns"])
-                                if item["id"] == turn["id"]
-                            ),
-                            None,
-                        )
+                        truncate_from_turn_id = turn["id"]
 
     with st.expander("token用量估算", expanded=False):
         preview_msgs = build_messages(chat)
@@ -2182,8 +2178,8 @@ with st.sidebar:
             st.caption(f"注意：`{selected_model}` 不支援圖片輸入。")
 
 # 刪除請求（由側欄發出）統一在這裡處理
-if truncate_from_idx is not None:
-    snapshots = delete_turns(chat, truncate_from_idx)
+if truncate_from_turn_id is not None:
+    snapshots = delete_turns(chat, truncate_from_turn_id)
     if snapshots:
         st.session_state.undo_truncate = {
             "chat_id": cid,
@@ -2284,7 +2280,7 @@ with main_flex:
                         st.caption("System Prompt 更新草稿待確認，暫時鎖定問答操作。")
                     elif discarded:
                         if st.button(
-                            "回覆",
+                            "放回上下文",
                             key=f"main_{cid}_{tid}_reply",
                             help="把這則問答放回 prompt 的最新位置；畫面位置不變。",
                             use_container_width=True,
@@ -2303,12 +2299,12 @@ with main_flex:
                             chat.pop("last_usage", None)
                             st.rerun()
                     elif st.button(
-                        "刪除",
+                        "刪除此則及以後",
                         key=f"main_{cid}_{tid}_truncate",
                         help="刪除此則及之後仍在上下文中的問答；它們會留在畫面並變灰。",
                         use_container_width=True,
                     ):
-                        snapshots = delete_turns(chat, idx - 1)
+                        snapshots = delete_turns(chat, tid)
                         if snapshots:
                             st.session_state.undo_truncate = {
                                 "chat_id": cid,
@@ -2319,7 +2315,7 @@ with main_flex:
                 if discarded:
                     st.caption("已移至垃圾桶・不會進入後續 prompt")
                 elif recalled:
-                    st.caption("已回覆・已排到 prompt 最新位置（畫面仍保留在原位）")
+                    st.caption("已放回上下文・已排到 prompt 最新位置（畫面仍保留在原位）")
             with st.container(key=f"turnwrap_{tid}"):
                 with st.chat_message("user"):
                     if editing:
