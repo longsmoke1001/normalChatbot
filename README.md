@@ -44,7 +44,11 @@ A Streamlit-based DeepSeek chat and prompt management app. Beyond basic streamin
 
 ```text
 normalChatbot/
-├── main.py             # Main app (UI, data models, API calls, data access)
+├── main.py             # Streamlit UI and entry point
+├── db.py               # SQLAlchemy models, engine/session, migrations
+├── services.py         # build_messages, summary validation, cache and note logic
+├── tests/
+│   └── test_services.py # pytest service tests
 ├── requirements.txt    # Python dependencies
 ├── .env.example        # Environment variable example
 ├── uploads/            # Uploaded images directory (created at runtime)
