@@ -659,6 +659,16 @@ def delete_turns(chat: dict, turn_id: str) -> list[dict]:
     return snapshots
 
 
+def make_message_draft(turn: dict) -> dict:
+    """建立編輯訊息用的草稿，保留原訊息文字與圖片附件。"""
+    return {
+        "id": uuid.uuid4().hex[:8],
+        "turn_id": turn["id"],
+        "text": turn["user"],
+        "images": [dict(image) for image in turn.get("images") or []],
+    }
+
+
 def discard_single_turn(chat: dict, turn_id: str) -> bool:
     turn = next((item for item in chat["turns"] if item["id"] == turn_id), None)
     if turn is None or turn.get("deleted_at") is not None:

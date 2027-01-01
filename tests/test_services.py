@@ -358,3 +358,21 @@ def test_save_note_uses_fallback_title():
     note = services.load_note(note_id)
     assert note is not None
     assert note["title"] == "（無標題）"
+
+
+def test_make_message_draft_copies_message_and_images():
+    turn = {
+        "id": "turn-1",
+        "user": "原始問題",
+        "request_user": "原始問題\n\n[回覆風格：簡潔]",
+        "images": [{"mime": "image/png", "b64": "YWJj"}],
+    }
+
+    draft = services.make_message_draft(turn)
+
+    assert draft["turn_id"] == "turn-1"
+    assert draft["text"] == "原始問題"
+    assert draft["images"] == turn["images"]
+    assert draft["images"] is not turn["images"]
+    assert draft["images"][0] is not turn["images"][0]
+    assert draft["id"]

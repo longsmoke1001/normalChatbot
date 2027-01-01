@@ -37,6 +37,7 @@ from services import (
     load_notes,
     load_prompt_templates,
     load_trashed_chats,
+    make_message_draft,
     make_turn,
     markdown_filename,
     note_to_markdown,
@@ -450,6 +451,53 @@ def load_all_discarded_turns() -> dict[str, dict]:
     )
 
 
+def message_draft_key(chat_id: str, draft_id: str) -> str:
+    return f"message_draft_{chat_id}_{draft_id}"
+
+
+def get_message_draft(chat_id: str) -> dict | None:
+    return st.session_state.get("message_drafts", {}).get(chat_id)
+
+
+def sync_message_draft(chat_id: str, draft_id: str) -> None:
+    draft = get_message_draft(chat_id)
+    if draft is None or draft["id"] != draft_id:
+        return
+    draft["text"] = st.session_state.get(
+        message_draft_key(chat_id, draft_id), draft["text"]
+    )
+
+
+def start_edit_message(chat_obj: dict, turn: dict) -> None:
+    """移除此則及之後的問答，並把原訊息放回輸入區當作可修改的草稿。"""
+    snapshots = delete_turns(chat_obj, turn["id"])
+    if not snapshots:
+        return
+    chat_id = chat_obj["id"]
+    st.session_state.undo_truncate = {
+        "chat_id": chat_id,
+        "turns": snapshots,
+        "from_edit": True,
+    }
+    st.session_state.message_drafts[chat_id] = make_message_draft(turn)
+    chat_obj.pop("last_usage", None)
+
+
+def cancel_edit_message(chat_obj: dict) -> None:
+    chat_id = chat_obj["id"]
+    st.session_state.get("message_drafts", {}).pop(chat_id, None)
+    undo_state = st.session_state.get("undo_truncate")
+    if (
+        undo_state
+        and undo_state.get("chat_id") == chat_id
+        and undo_state.get("from_edit")
+        and undo_state.get("turns")
+    ):
+        restore_turns(chat_obj, undo_state["turns"])
+        st.session_state.undo_truncate = None
+    chat_obj.pop("last_usage", None)
+
+
 def get_refresh_draft(chat_id: str) -> dict | None:
     return st.session_state.get("refresh_drafts", {}).get(chat_id)
 
@@ -757,6 +805,9 @@ if "editing_turns" not in st.session_state:
 
 if "refresh_drafts" not in st.session_state:
     st.session_state.refresh_drafts = {}
+
+if "message_drafts" not in st.session_state:
+    st.session_state.message_drafts = {}
 
 pending_draft = get_refresh_draft(cid)
 
@@ -1490,7 +1541,7 @@ with main_flex:
                 st.divider()
             with st.container():
                 editing = tid in st.session_state.editing_turns and not discarded
-                action_col, _ = st.columns([2, 10])
+                action_col, _ = st.columns([4, 8])
                 with action_col:
                     if pending_draft is not None:
                         st.caption("System Prompt 更新草稿待確認，暫時鎖定問答操作。")
@@ -1514,20 +1565,36 @@ with main_flex:
                             discard_single_turn(chat, tid)
                             chat.pop("last_usage", None)
                             st.rerun()
-                    elif st.button(
-                        "刪除此則及以後",
-                        key=f"main_{cid}_{tid}_truncate",
-                        help="刪除此則及之後仍在上下文中的問答；它們會留在畫面並變灰。",
-                        use_container_width=True,
-                    ):
-                        snapshots = delete_turns(chat, tid)
-                        if snapshots:
-                            st.session_state.undo_truncate = {
-                                "chat_id": cid,
-                                "turns": snapshots,
-                            }
-                        chat.pop("last_usage", None)
-                        st.rerun()
+                    else:
+                        edit_col, truncate_col = st.columns(2)
+                        with edit_col:
+                            if st.button(
+                                "編輯訊息",
+                                key=f"main_{cid}_{tid}_edit",
+                                help=(
+                                    "移除此則及之後仍在上下文中的問答，並把這則訊息"
+                                    "放回輸入區，讓你修改後重新送出。"
+                                ),
+                                use_container_width=True,
+                            ):
+                                start_edit_message(chat, turn)
+                                st.rerun()
+                        with truncate_col:
+                            if st.button(
+                                "刪除此則及以後",
+                                key=f"main_{cid}_{tid}_truncate",
+                                help="刪除此則及之後仍在上下文中的問答；它們會留在畫面並變灰。",
+                                use_container_width=True,
+                            ):
+                                st.session_state.get("message_drafts", {}).pop(cid, None)
+                                snapshots = delete_turns(chat, tid)
+                                if snapshots:
+                                    st.session_state.undo_truncate = {
+                                        "chat_id": cid,
+                                        "turns": snapshots,
+                                    }
+                                chat.pop("last_usage", None)
+                                st.rerun()
                 if discarded:
                     st.caption("已移至垃圾桶・不會進入後續 prompt")
                 elif recalled:
@@ -1626,6 +1693,7 @@ with main_flex:
         chat_container = st.container()
 
     with st.container(key="main_bottom"):
+        message_draft = get_message_draft(cid)
         undo_state = st.session_state.get("undo_truncate")
         if (
             undo_state
@@ -1636,10 +1704,21 @@ with main_flex:
                 [6, 2], vertical_alignment="center"
             )
             with undo_info_col:
-                st.info(
-                    f"已刪除 {len(undo_state['turns'])} 則問答，"
-                    "提交新問題前可復原。"
-                )
+                if message_draft is not None:
+                    draft_preview = (
+                        " ".join(message_draft["text"].split())[:20]
+                        or "（空白問題）"
+                    )
+                    st.info(
+                        f"已移除「{draft_preview}」及之後共 "
+                        f"{len(undo_state['turns'])} 則問答，正在編輯訊息；"
+                        "送出修改前可復原。"
+                    )
+                else:
+                    st.info(
+                        f"已刪除 {len(undo_state['turns'])} 則問答，"
+                        "提交新問題前可復原。"
+                    )
             with undo_action_col:
                 if st.button(
                     "復原",
@@ -1648,6 +1727,7 @@ with main_flex:
                 ):
                     restore_turns(chat, undo_state["turns"])
                     st.session_state.undo_truncate = None
+                    st.session_state.get("message_drafts", {}).pop(cid, None)
                     st.rerun()
 
         # ---------------- 底部輸入與串流回覆 ----------------
@@ -1672,25 +1752,96 @@ with main_flex:
                 help="關閉為簡潔風格，開啟為詳細風格。",
             )
 
-chat_result = st.chat_input(
-    "輸入新問題...",
-    accept_file="multiple" if caps["vision"] else False,
-    file_type=IMAGE_EXTENSIONS,
-    max_upload_size=10,
-    disabled=pending_draft is not None,
-)
-new_question = (
-    getattr(chat_result, "text", chat_result)
-    if chat_result is not None
-    else None
-)
-submitted_files = (
-    getattr(chat_result, "files", []) if chat_result is not None else []
-)
+        new_question: str | None = None
+        submitted_files = []
+        using_message_draft = False
+
+        if message_draft is not None:
+            draft_key = message_draft_key(cid, message_draft["id"])
+            if draft_key not in st.session_state:
+                st.session_state[draft_key] = message_draft["text"]
+            draft_locked = pending_draft is not None
+            st.caption(
+                "編輯訊息：送出修改後會重新產生回覆；"
+                "此則及之後的舊問答維持已移至垃圾桶。"
+            )
+            st.text_area(
+                "編輯訊息",
+                key=draft_key,
+                height=auto_height(message_draft["text"]),
+                placeholder="輸入訊息",
+                label_visibility="collapsed",
+                disabled=draft_locked,
+                on_change=sync_message_draft,
+                args=(cid, message_draft["id"]),
+            )
+            if message_draft["images"]:
+                st.caption(f"沿用原訊息圖片（{len(message_draft['images'])} 張）")
+                draft_image_cols = st.columns(len(message_draft["images"]))
+                for draft_image_col, draft_image in zip(
+                    draft_image_cols, message_draft["images"], strict=False
+                ):
+                    with draft_image_col:
+                        st.image(image_data_url(draft_image), width=120)
+            draft_submit_col, draft_cancel_col = st.columns(2)
+            with draft_submit_col:
+                draft_submitted = st.button(
+                    "送出修改",
+                    key=f"submit_message_draft_{cid}_{message_draft['id']}",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=draft_locked,
+                )
+            with draft_cancel_col:
+                draft_cancelled = st.button(
+                    "取消編輯",
+                    key=f"cancel_message_draft_{cid}_{message_draft['id']}",
+                    use_container_width=True,
+                    disabled=draft_locked,
+                )
+            if draft_cancelled:
+                cancel_edit_message(chat)
+                st.rerun()
+            if draft_submitted:
+                draft_text = st.session_state.get(
+                    draft_key, message_draft["text"]
+                )
+                if not draft_text.strip():
+                    st.error("訊息不能空白。")
+                else:
+                    new_question = draft_text
+                    using_message_draft = True
+        else:
+            chat_result = st.chat_input(
+                "輸入新問題...",
+                accept_file="multiple" if caps["vision"] else False,
+                file_type=IMAGE_EXTENSIONS,
+                max_upload_size=10,
+                disabled=pending_draft is not None,
+            )
+            new_question = (
+                getattr(chat_result, "text", chat_result)
+                if chat_result is not None
+                else None
+            )
+            submitted_files = (
+                getattr(chat_result, "files", [])
+                if chat_result is not None
+                else []
+            )
 
 if new_question:
     images_for_request: list[dict[str, Any]] = []
-    if caps["vision"] and submitted_files:
+    if using_message_draft:
+        draft_images = (message_draft or {}).get("images") or []
+        if draft_images and not caps["vision"]:
+            chat_container.warning(
+                f"`{selected_model}` 不支援圖片，本次已忽略 "
+                f"{len(draft_images)} 張圖。"
+            )
+        elif caps["vision"]:
+            images_for_request = [dict(image) for image in draft_images]
+    elif caps["vision"] and submitted_files:
         uploaded_files = [(f.name, f.getvalue()) for f in submitted_files]
         images_for_request, image_errors, _ = add_image_attachments(
             uploaded_files,
@@ -1814,4 +1965,6 @@ if new_question:
         add_turn(cid, new_turn)
         chat["turns"].append(new_turn)
         st.session_state.undo_truncate = None
+        if using_message_draft:
+            st.session_state.get("message_drafts", {}).pop(cid, None)
         st.rerun()

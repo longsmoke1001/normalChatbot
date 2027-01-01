@@ -15,6 +15,7 @@ A Streamlit-based DeepSeek chat and prompt management app. Beyond basic streamin
   - **Refresh chat** generates a rewritten System Prompt draft from the current prompt and in-context turns; the draft is applied only after confirmation.
 - **Context control**:
   - Remove individual turns from context or truncate from a specific turn onward.
+  - **Edit message**: removes that turn and all later turns from context and puts the same message back into the input area as an editable draft; submitting regenerates the reply.
   - Removed turns stay visible in the conversation but are greyed out and can be restored to context.
   - Truncated turns can be undone before submitting a new question.
 - **Chat management**:
