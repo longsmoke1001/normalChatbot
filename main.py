@@ -1458,8 +1458,8 @@ def note_to_dict(note: Note) -> dict:
         "chat_id": note.chat_id,
         "turn_id": note.turn_id,
         "tags": note.tags,
-        "created_at": note.created_at,
-        "last_reviewed_at": note.last_reviewed_at,
+        "created_at": as_utc(note.created_at),
+        "last_reviewed_at": as_utc(note.last_reviewed_at),
         "review_count": note.review_count,
     }
 
@@ -2252,7 +2252,9 @@ with st.sidebar:
 
         all_notes = sorted(
             st.session_state.notes.values(),
-            key=lambda item: item["created_at"],
+            key=lambda item: as_utc(item["created_at"]) or datetime.min.replace(
+                tzinfo=timezone.utc
+            ),
             reverse=True,
         )
         note_query = st.text_input(
